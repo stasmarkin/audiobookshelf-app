@@ -131,6 +131,22 @@ class CatalogReaderHomeTest {
   }
 
   @Test
+  fun progressOfADeletedEpisodeIsNotSubtractedOnThePodcastShelf() {
+    val podcast = ids(home(pods), "recently-added").first()
+    val episode = HomeFixtures.episodes.first { it.libraryItemId == podcast }
+    val finished = HomeFixtures.progress.first().copy(libraryItemId = podcast, isFinished = true)
+    progressRows = listOf(finished.copy(episodeId = episode.id)) + (1..20).map { finished.copy(episodeId = "gone$it") }
+    version++
+    fun card() = shelf(home(pods), "recently-added")!!.getJSONArray("entities").objects().first { it.getString("id") == podcast }
+    val total = card().getJSONObject("media").getInt("numEpisodes")
+    assertEquals(total - 1, card().getInt("numEpisodesIncomplete"))
+
+    runBlocking { db.episodes().deleteForPodcast("srv", podcast) }
+    reader.onReplicaChanged()
+    assertFalse("episodes not read: never negative", card().has("numEpisodesIncomplete"))
+  }
+
+  @Test
   fun podcastLibraryWithPendingEpisodesReadsAsNotReconciled() = runBlocking {
     db.libraryState().upsert(state(pods, episodes = null))
     assertTrue(home(pods).getJSONObject("replica").isNull("reconciledAt"))
