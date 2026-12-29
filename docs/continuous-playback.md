@@ -174,3 +174,36 @@ An audiobook or a podcast episode can be queued from where it is shown, without 
 Limitations: the entry for a Latest Episodes row has no cover until the item is opened (it shows a placeholder in Up Next); queued streams are not checked for availability when added.
 
 Tests: `tests/playbackQueue.test.mjs` (insert positions, order, cross-podcast, duplicates, played entries, downloaded twin, rapid edits, auto-advance race, failure and timeout recovery, no-session, adopted native queue, entry identity, surface wiring and labels) and `tests/queue-restoration.test.mjs` (persistence across a recreated WebView; only the queue changes). No native code changed.
+
+## Later change: podcast episodes play one after another
+
+On Android, when a podcast episode ends, the next one in that podcast starts, wherever the episode was started from. **Settings → Play the next podcast episode automatically** is on by default; switching it off removes the waiting automatic entries and keeps the ones the user queued.
+
+### Which episodes follow
+
+- The order is the podcast's current episode sort, including its own sort override. From the podcast page only episodes visible under the current filter are queued; other screens apply no filter.
+- Finished episodes are skipped, by local or server progress, except under the **Complete** filter. The episode the user chose always plays.
+- At most 100 episodes are queued after the current one.
+- Playback never waits for the episode list: screens without it start the chosen episode first and the queue is filled when the list arrives. Without the server only downloaded episodes are queued.
+- The podcast page's Play button plays what the list shows. With nothing unfinished on screen (outside **Complete**) it plays one episode and queues nothing.
+- While casting, the queue uses server ids.
+
+`utils/podcastQueue.js` builds the list; `AudioPlayerContainer` writes it into the same `playbackQueue` that playlists and series use. Automatic entries are marked `auto`: **Play Next** and **Add to Queue** go ahead of them, adding one of them moves it and makes it the user's own, and one that gets finished meanwhile is dropped.
+
+### When an episode or book ends
+
+These rules are native and apply to every queue, including playlists and series.
+
+- A next item that would stream over cellular data follows the streaming setting: **Always** plays it, **Never** stops, **Ask** plays it only if the item that ended was streamed too. The check is repeated before every server request and before the answer is used.
+- A server item that cannot be started is retried three times. On a stop (cellular data or server) the queue stays on the ended item, the player is paused, and Play tries again. Choosing the ended episode in a list replays it, and seeking in it while the next one is loading keeps it.
+- A removed podcast download is skipped. An unavailable SD card, or a removed book download, clears the queue as before.
+- A timed sleep timer keeps running into the next item. An end-of-chapter timer at the end of an item normally pauses in its last second; Play finishes it and moves on without setting the timer on that end again, and a shake does the same. If the item ends before the timer's tick (faster playback), the next one is loaded and left paused.
+- With a queue, Android Auto no longer also starts its own next podcast episode.
+
+### Limitations
+
+- An episode downloaded after the queue was built still streams, and newly published episodes join only on the next start.
+- If the app is closed, or the episode ends, before the list arrives, only the chosen episode plays.
+- iOS and web build no queue.
+
+Tests: `tests/podcastQueue.test.mjs`, `tests/podcastAutoplay.test.mjs`, `tests/queueAdvanceStopped.test.mjs`, and the Kotlin `EndOfItemTest`, `QueueAdvanceTest` and `SleepTimerQueueTest`. Nothing in this section has been verified on a device or emulator yet: screen-off transitions, the notification and headset buttons, shake, real cellular data, casting and Android Auto are covered by automated tests only or not at all.

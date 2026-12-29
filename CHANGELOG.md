@@ -5,6 +5,12 @@ Audiobookshelf+ changes by release. Earlier releases, their `versionCode`s and d
 
 ## Unreleased
 
+- **Podcast episodes play one after another** (contributed by Stanislav Markin): when an episode ends, the next one in
+  the podcast's episode order starts, wherever you started it; finished episodes are skipped and a setting turns it off.
+  For every queue, including playlists and series: if the next item cannot start (cellular streaming not allowed, or the
+  server does not answer) Play tries again instead of replaying the ended one, an end-of-chapter sleep timer at the end
+  of an item stops there and the next one does not start by itself, and the **Downloaded** filter of a downloaded podcast no longer shows an empty
+  list. Not yet verified on a device.
 - **One-tap library switch** (contributed by Stanislav Markin): with exactly two libraries (for example books and
   podcasts), a tap on the library button in the top bar opens the other one; a long press opens the libraries menu.
   With one or three and more libraries a tap opens the menu, as before. Each library remembers its tab, sort and
