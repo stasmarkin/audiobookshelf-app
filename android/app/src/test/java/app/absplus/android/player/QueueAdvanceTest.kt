@@ -233,10 +233,92 @@ class QueueAdvanceTest {
     service.playlistQueue = listOf(entry("a"), entry("x"))
     f.answer(b)
     assertTrue(f.prepared.isEmpty())
-    f.playbackState = Player.STATE_ENDED
-    service.playlistQueueIndex = 0
+    assertEquals(0, service.playlistQueueIndex)
+    assertEquals(listOf("missing"), f.stops)
     service.play()
     assertEquals("x", f.requests.last().first.episodeId)
+  }
+
+  @Test fun aStaleAnswerLeavesANewerAttemptAlone() {
+    queueAB()
+    service.advancePlaylistQueue()
+    val old = f.requests.last().second
+    service.play(restartIfEnded = true)
+    f.playbackState = Player.STATE_ENDED
+    service.advancePlaylistQueue()
+    old(b)
+    f.idle()
+    assertEquals(1, service.playlistQueueIndex)
+    f.answer(b)
+    assertEquals(1, f.prepared.size)
+  }
+
+  @Test fun playDuringAPausedAdvanceStartsTheNextEpisodePlaying() {
+    queueAB()
+    service.advancePlaylistQueue(playWhenReady = false)
+    f.answer(null)
+    service.play()
+    f.idle(10)
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+    assertFalse("an explicit Play treats the timer as usual", service.isQueueAdvance)
+  }
+
+  @Test fun cellularDataIsCheckedBeforeEveryRetry() {
+    queueAB()
+    service.advancePlaylistQueue()
+    f.answer(null)
+    f.onCellular(NEVER)
+    f.idle(10)
+    assertEquals(1, f.requests.size)
+    assertEquals(0, service.playlistQueueIndex)
+    assertEquals(listOf("cellular"), f.stops)
+  }
+
+  @Test fun aSessionThatArrivesOverForbiddenDataIsClosedUnused() {
+    val closed = mutableListOf<String>()
+    service.closeUnusedSession = { closed += it }
+    queueAB()
+    service.advancePlaylistQueue()
+    f.onCellular(NEVER)
+    f.answer(b)
+    assertTrue(f.prepared.isEmpty())
+    assertEquals(listOf(b.id), closed)
+    assertEquals(0, service.playlistQueueIndex)
+    assertEquals(listOf("cellular"), f.stops)
+  }
+
+  @Test fun aStoppedAdvancePausesTheEndedPlayerAndPlayStillMovesOn() {
+    queueAB()
+    service.advancePlaylistQueue()
+    failTimes(4)
+    assertEquals(listOf("pause"), f.playerCalls)
+    service.play()
+    assertEquals(1, service.playlistQueueIndex)
+    f.answer(b)
+    assertEquals("b", f.prepared.single().session.episodeId)
+  }
+
+  @Test fun theEndOfTheQueueLeavesThePlayerAlone() {
+    f.ended(f.streamed(null), entry(null, "first"), entry(null), index = 1)
+    service.advancePlaylistQueue()
+    assertTrue(f.playerCalls.isEmpty())
+  }
+
+  @Test fun seekingBackDuringRetriesKeepsTheEndedEpisode() {
+    queueAB()
+    service.advancePlaylistQueue()
+    f.answer(null)
+    service.seekPlayer(100_000L)
+    f.playbackState = Player.STATE_READY
+    f.idle(10)
+    assertEquals(1, f.requests.size)
+    assertEquals(0, service.playlistQueueIndex)
+    assertEquals(listOf("seek"), f.stops)
+    service.play()
+    assertEquals(listOf("seekTo 100000", "play"), f.playerCalls)
+    f.answer(b)
+    assertTrue(f.prepared.isEmpty())
   }
 
   @Test fun clearingClosingOrANewLaunchMakesTheAnswerStale() {

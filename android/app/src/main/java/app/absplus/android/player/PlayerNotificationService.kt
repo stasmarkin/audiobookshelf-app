@@ -169,6 +169,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   private var advanceAttempt = 0
   private var isAdvancing = false
   private var advanceOrigin: PlaylistQueueItem? = null
+  // Play pressed while a paused advance is still loading
+  private var isPlayRequestedDuringAdvance = false
   private var isPreparingQueuedItem = false
   /** The item being prepared follows the previous one by itself, so a running sleep timer carries on. */
   var isQueueAdvance = false
@@ -177,6 +179,9 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   // Replaced by tests: the server request and the player preparation of a queue advance
   internal var requestQueueSession: (PlaylistQueueItem, (PlaybackSession?) -> Unit) -> Unit = { item, done ->
     apiHandler.playLibraryItem(item.libraryItemId, item.episodeId ?: "", getPlayItemRequestPayload(false), done)
+  }
+  internal var closeUnusedSession: (String) -> Unit = { sessionId ->
+    apiHandler.closePlaybackSession(sessionId, DeviceManager.serverConnectionConfig) {}
   }
   internal var prepareQueuedSession: (PlaybackSession, Boolean, Float) -> Unit = { session, playWhenReady, playbackRate ->
     preparePlayer(session, playWhenReady, playbackRate)
@@ -924,6 +929,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       return
     }
     isAdvancing = true
+    isPlayRequestedDuringAdvance = false
     advanceOrigin = playlistQueue.getOrNull(playlistQueueIndex)
     advanceToNext(++advanceAttempt, playWhenReady)
   }
@@ -938,7 +944,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     }
     val nextItem = playlistQueue[nextIndex]
     // Checked before the index moves, so that Play can retry from the item that ended
-    if (!nextItem.libraryItemId.startsWith("local") && !mayStreamNext(isOnCellular(), deviceSettings.streamingUsingCellular, currentPlaybackSession?.isLocal == false)) {
+    if (!nextItem.libraryItemId.startsWith("local") && !mayStreamQueued()) {
       stopQueueAdvance("cellular")
       return
     }
@@ -1032,12 +1038,22 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       releaseLocks()
       return
     }
+    // Checked for every request: the network may have changed while waiting to retry
+    if (!mayStreamQueued()) {
+      releaseLocks()
+      stopQueueAdvance("cellular")
+      return
+    }
     DLog.d(tag, "advancePlaylistQueueServerItem: libraryItemId=${nextItem.libraryItemId}, episodeId=${nextItem.episodeId}, retry=$retryCount")
     requestQueueSession(nextItem) { session ->
       mainHandler.post {
         if (!isCurrentAdvance(attempt, nextItem)) {
           dropAdvance(attempt)
           releaseLocks()
+        } else if (session != null && !mayStreamQueued()) {
+          closeUnusedSession(session.id)
+          releaseLocks()
+          stopQueueAdvance("cellular")
         } else if (session != null) {
           DLog.d(tag, "advancePlaylistQueue: Got server session, calling preparePlayer for ${nextItem.libraryItemId}")
           prepareQueued(session, playWhenReady, playbackRate)
@@ -1064,7 +1080,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     PlayerListener.lazyIsPlaying = false
     isPreparingQueuedItem = true
     try {
-      prepareQueuedSession(session, playWhenReady, playbackRate)
+      prepareQueuedSession(session, playWhenReady || isPlayRequestedDuringAdvance, playbackRate)
     } finally {
       isPreparingQueuedItem = false
     }
@@ -1073,9 +1089,12 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   // By ids, not by reference: an Up Next edit rebuilds every entry
   private fun isCurrentAdvance(attempt: Int, item: PlaylistQueueItem) = attempt == advanceAttempt && playlistQueue.getOrNull(playlistQueueIndex) == item
 
+  // The target left the queue while loading; a newer attempt is none of this one's business
   private fun dropAdvance(attempt: Int) {
-    if (attempt == advanceAttempt) isAdvancing = false
+    if (attempt == advanceAttempt) stopQueueAdvance("missing")
   }
+
+  private fun mayStreamQueued() = mayStreamNext(isOnCellular(), deviceSettings.streamingUsingCellular, currentPlaybackSession?.isLocal == false)
 
   private fun cancelQueueAdvance() {
     advanceAttempt++
@@ -1084,13 +1103,15 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   private fun restoreAdvanceOrigin() {
     val origin = advanceOrigin ?: return
-    val index = playlistQueue.take(playlistQueueIndex + 1).lastIndexOf(origin)
+    val index = playlistQueue.take(playlistQueueIndex + 1).lastIndexOf(origin).takeIf { it >= 0 } ?: playlistQueue.indexOf(origin)
     if (index >= 0) playlistQueueIndex = index
   }
 
   private fun stopQueueAdvance(reason: String) {
     restoreAdvanceOrigin()
     isAdvancing = false
+    // The ended player would otherwise still want to play, which keeps the service alive after a swipe
+    currentPlayer.pause()
     AbsLogger.info("PlayerNotificationService", "Queue advance stopped: $reason")
     clientEventEmitter?.onQueueAdvanceStopped(reason)
   }
@@ -1427,6 +1448,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
         seekPlayer(0L)
       } else if (isAdvancing) {
         DLog.d(tag, "Play received while the next item is being prepared")
+        isPlayRequestedDuringAdvance = true
         return
       } else if (hasQueuedNext()) {
         // The queue stopped here (cellular data, server, sleep timer): Play moves on
@@ -1562,6 +1584,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   }
 
   fun pause() {
+    isPlayRequestedDuringAdvance = false
     currentPlayer.pause()
   }
 
@@ -1577,6 +1600,12 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   }
 
   fun seekPlayer(time: Long) {
+    // Seeking in the ended item means staying with it: a late answer must not replace it
+    if (isAdvancing) {
+      restoreAdvanceOrigin()
+      cancelQueueAdvance()
+      clientEventEmitter?.onQueueAdvanceStopped("seek")
+    }
     var timeToSeek = time
     DLog.d(tag, "seekPlayer mediaCount = ${currentPlayer.mediaItemCount} | $timeToSeek")
     if (timeToSeek < 0) {

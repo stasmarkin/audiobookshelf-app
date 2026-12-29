@@ -355,7 +355,9 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
     if (sleepTimerRunning) {
       // Reset the sleep timer if it has been running for at least 3 seconds or it is an end of
       // chapter/track timer
-      if (sleepTimerLength == 0L || sleepTimerElapsed > 3000L) {
+      // Under 10 s from the item's end there is no next chapter to move to: setting it again would drop it
+      val nearItemEnd = sleepTimerSessionId == playerNotificationService.currentPlaybackSession?.id && isAtItemEnd() && sleepTimerEndTime - getCurrentTime() < 10000L
+      if (!nearItemEnd && (sleepTimerLength == 0L || sleepTimerElapsed > 3000L)) {
         DLog.d(tag, "Resetting running sleep timer")
         vibrateFeedback()
         setSleepTimer(sleepTimerLength)
@@ -382,7 +384,9 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
       }
 
       if (wouldStopAtReachedEnd(sleepTimerLength)) {
+        // A shake still continues playback, only without a timer
         sleepTimerFinishedAt = 0L
+        play()
         return
       }
 

@@ -286,6 +286,25 @@ test('a replay whose list cannot be loaded drops the automatic entries and keeps
   assert.equal(app.nativeIds(), 'A X')
 })
 
+test('a failed read of the download counts as no list', async () => {
+  let online = true
+  const app = ui({
+    loader: async () => {
+      if (!online) throw new Error('offline')
+      return serverPodcast()
+    }
+  })
+  await app.play(playA())
+  await app.ctx.playNextSingleItem(manual('X'))
+  online = false
+  app.ctx.$db.getLocalLibraryItemByLId = async () => {
+    throw new Error('database')
+  }
+  await app.play(playA())
+  assert.equal(app.shown(), 'A X')
+  assert.equal(app.nativeIds(), 'A X')
+})
+
 test('progress that changes while the list is being written is applied once it is written', async () => {
   const app = await waitingForList()
   const gate = deferred()

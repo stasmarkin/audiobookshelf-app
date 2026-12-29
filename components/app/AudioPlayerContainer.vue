@@ -531,8 +531,12 @@ export default {
       const serverId = libraryItemId && !libraryItemId.startsWith('local') ? libraryItemId : null
       const server = serverId ? await this.$nativeHttp.get(`/api/items/${serverId}?expanded=1`, { connectTimeout: 7000, readTimeout: 30000 }).catch(() => null) : null
       let local = null
-      if (localLibraryItemId) local = await this.$db.getLocalLibraryItem(localLibraryItemId)
-      else if (serverId) local = await this.$db.getLocalLibraryItemByLId(serverId)
+      try {
+        if (localLibraryItemId) local = await this.$db.getLocalLibraryItem(localLibraryItemId)
+        else if (serverId) local = await this.$db.getLocalLibraryItemByLId(serverId)
+      } catch (error) {
+        console.error('[AudioPlayerContainer] Failed to read the downloaded podcast', error)
+      }
       if (server?.media?.episodes) return { libraryItem: server, localLibraryItem: local || null, isLocal: false }
       return local ? { libraryItem: local, localLibraryItem: local, isLocal: true } : null
     },
@@ -699,7 +703,8 @@ export default {
     // Native stayed on the ended item: the queue index went back, or the queue was dropped
     async onQueueAdvanceStopped({ reason }) {
       if (reason === 'cellular') this.$toast.error(this.$strings.ToastStreamingNotAllowedOnCellular)
-      this.$refs.audioPlayer?.showStopped()
+      // A seek in the ended item only moved the queue back: the player may well be playing
+      if (reason !== 'seek') this.$refs.audioPlayer?.showStopped()
       await this.onPlaybackEnded()
     },
     onMediaPlayerChanged(data) {

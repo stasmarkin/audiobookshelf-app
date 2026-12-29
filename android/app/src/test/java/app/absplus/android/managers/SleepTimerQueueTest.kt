@@ -130,6 +130,29 @@ class SleepTimerQueueTest {
     }
   }
 
+  @Test fun pauseAndPlayJustBeforeTheEndKeepTheEndOfEpisodeTimer() {
+    f.ended(f.streamed("a"), entry("a"), entry("b"))
+    load(service.currentPlaybackSession!!)
+    startPlaying()
+    assertTrue(timer.setManualSleepTimer(service.currentPlaybackSession!!.id, 0L, true))
+    f.position = 592_000L
+    startPlaying()
+    assertTrue(timer.isAtItemEnd())
+    f.playing = false
+    f.playbackState = Player.STATE_ENDED
+    PlayerListener(service).onEvents(service.currentPlayer, stateChanged())
+    f.answer(f.streamed("b"))
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun aShakeAfterTheTickStoppedAtTheEndPlaysOnWithoutATimer() {
+    pausedByTick()
+    f.playerCalls.clear()
+    timer.handleShake()
+    assertEquals(listOf("play"), f.playerCalls)
+    assertFalse(running())
+  }
+
   @Test fun aTickSkippedAtHigherSpeedLoadsTheNextItemPaused() {
     f.ended(f.streamed("a"), entry("a"), entry("b"))
     load(service.currentPlaybackSession!!)

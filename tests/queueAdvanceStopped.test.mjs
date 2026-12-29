@@ -48,6 +48,13 @@ test('the index goes back with native, the session and the queued entries stay, 
   }
 })
 
+test('a seek in the ended item brings the index back without showing the player as stopped', async () => {
+  const app = ui({ items, currentIndex: 0 })
+  await app.ctx.onQueueAdvanceStopped({ reason: 'seek' })
+  assert.equal(app.state.playbackQueue.currentIndex, 0)
+  assert.equal(app.calls.stopped, 0)
+})
+
 test('a queue native dropped leaves Up Next empty', async () => {
   const app = ui({ items: [], currentIndex: -1 })
   await app.ctx.onQueueAdvanceStopped({ reason: 'missing' })
