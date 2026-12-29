@@ -40,6 +40,14 @@ class TrackMediaSourcesTest {
     return out.array()
   }
 
+  /** 100 s of 32 kbit/s after ten frames of 128 kbit/s, by whose bitrate it would last 25 s. */
+  private fun variableBitrateMp3(): ByteArray {
+    val out = ByteBuffer.allocate(10 * 417 + 3818 * 104)
+    for (i in 0 until 10) out.putInt(i * 417, 0xFFFB9000.toInt())
+    for (i in 0 until 3818) out.putInt(10 * 417 + i * 104, 0xFFFB1000.toInt())
+    return out.array()
+  }
+
   private fun assertSeekableAt(session: PlaybackSession, track: Int, positionMs: Long) {
     val player = playback.service.mPlayer
     playback.service.preparePlayer(session, false, null)
@@ -79,11 +87,15 @@ class TrackMediaSourcesTest {
     }
   }
 
-  private fun localFiles() = (0..1).map { i -> Uri.fromFile(File(tmp.root, "t$i.mp3").apply { writeBytes(mp3WithoutSeekTable()) }).toString() }
+  private fun localFiles(bytes: ByteArray = mp3WithoutSeekTable()) =
+          (0..1).map { i -> Uri.fromFile(File(tmp.root, "t$i.mp3").apply { writeBytes(bytes) }).toString() }
 
   @Test fun firstLocalTrackIsSeekable() = assertSeekableAt(playback.session(PLAYMETHOD_LOCAL, localFiles(), 2.0), 0, 2_000L)
 
   @Test fun laterLocalTrackIsSeekable() = assertSeekableAt(playback.session(PLAYMETHOD_LOCAL, localFiles(), 102.0), 1, 2_000L)
+
+  @Test fun startsNearTheEndOfATrackLongerThanItsBitrateSuggests() =
+          assertSeekableAt(playback.session(PLAYMETHOD_LOCAL, localFiles(variableBitrateMp3()), 190.0), 1, 90_000L)
 
   @Test fun laterDirectPlayTrackIsSeekable() = withServer(mp3WithoutSeekTable()) { address, _ ->
     assertSeekableAt(playback.session(PLAYMETHOD_DIRECTPLAY, listOf("/t0.mp3", "/t1.mp3"), 102.0, address), 1, 2_000L)
