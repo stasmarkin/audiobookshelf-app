@@ -5,6 +5,10 @@ Audiobookshelf+ changes by release. Earlier releases, their `versionCode`s and d
 
 ## Unreleased
 
+- **Episodes that don't fit the budget** (contributed by Stanislav Markin): when new episodes don't fit the auto
+  download budget, one quiet notification and a warning in Settings say so. Raising or switching off the budget starts a
+  new check right away, and a check that only ran into the budget is no longer repeated by the background work.
+
 - **One-tap library switch** (contributed by Stanislav Markin): with exactly two libraries (for example books and
   podcasts), a tap on the library button in the top bar opens the other one; a long press opens the libraries menu.
   With one or three and more libraries a tap opens the menu, as before. Each library remembers its tab, sort and

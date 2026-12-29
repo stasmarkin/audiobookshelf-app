@@ -37,7 +37,8 @@ object DownloadServiceHost {
           val cancel: String,
           val moveToSd: String,
           val moveToInternal: String,
-          val pausedBySystem: String
+          val pausedBySystem: String,
+          val limitReached: String
   )
 
   private var manager: DownloadItemManager? = null
@@ -346,7 +347,8 @@ object DownloadServiceHost {
           cancel: String,
           moveToSd: String,
           moveToInternal: String,
-          pausedBySystem: String
+          pausedBySystem: String,
+          limitReached: String
   ) {
     context.getSharedPreferences(NOTIFICATION_PREFERENCES, Context.MODE_PRIVATE)
             .edit()
@@ -358,6 +360,7 @@ object DownloadServiceHost {
             .putString(KEY_MOVE_TO_SD, moveToSd)
             .putString(KEY_MOVE_TO_INTERNAL, moveToInternal)
             .putString(KEY_PAUSED_BY_SYSTEM, pausedBySystem)
+            .putString(KEY_LIMIT_REACHED, limitReached)
             .apply()
   }
 
@@ -373,7 +376,8 @@ object DownloadServiceHost {
             preferences.getString(KEY_CANCEL, DEFAULT_CANCEL) ?: DEFAULT_CANCEL,
             preferences.getString(KEY_MOVE_TO_SD, DEFAULT_MOVE_TO_SD) ?: DEFAULT_MOVE_TO_SD,
             preferences.getString(KEY_MOVE_TO_INTERNAL, DEFAULT_MOVE_TO_INTERNAL) ?: DEFAULT_MOVE_TO_INTERNAL,
-            preferences.getString(KEY_PAUSED_BY_SYSTEM, DEFAULT_PAUSED_BY_SYSTEM) ?: DEFAULT_PAUSED_BY_SYSTEM)
+            preferences.getString(KEY_PAUSED_BY_SYSTEM, DEFAULT_PAUSED_BY_SYSTEM) ?: DEFAULT_PAUSED_BY_SYSTEM,
+            preferences.getString(KEY_LIMIT_REACHED, DEFAULT_LIMIT_REACHED) ?: DEFAULT_LIMIT_REACHED)
   }
 
   fun attachService(downloadService: DownloadService) {
@@ -487,9 +491,11 @@ object DownloadServiceHost {
   private const val KEY_MOVE_TO_SD = "move_to_sd"
   private const val KEY_MOVE_TO_INTERNAL = "move_to_internal"
   private const val KEY_PAUSED_BY_SYSTEM = "paused_by_system"
+  private const val KEY_LIMIT_REACHED = "limit_reached"
   const val DEFAULT_MOVE_TO_SD = "Moving downloads to SD card"
   const val DEFAULT_MOVE_TO_INTERNAL = "Moving downloads to internal storage"
   const val DEFAULT_PAUSED_BY_SYSTEM = "Android paused downloads. Open the app to resume them."
+  const val DEFAULT_LIMIT_REACHED = "Some new episodes don't fit the {0} GB auto download budget. Open Settings to change the budget or free up space."
   private const val DEFAULT_PREPARING = "Preparing downloads"
   private const val DEFAULT_DOWNLOADING_FILE = "Downloading {0}"
   private const val DEFAULT_WAITING_FOR_STORAGE = "Waiting for available storage"

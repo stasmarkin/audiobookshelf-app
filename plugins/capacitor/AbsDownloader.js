@@ -22,7 +22,7 @@ class AbsDownloaderWeb extends WebPlugin {
   }
 
   async getDownloadsStorage() {
-    return { usedBytes: 0, skippedForLimit: 0 }
+    return { usedBytes: 0, skippedForLimit: 0, skippedAtLimitGb: null }
   }
 
   async getPodcastAutoDownload() {

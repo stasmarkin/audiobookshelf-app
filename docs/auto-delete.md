@@ -63,6 +63,13 @@ The limit covers the total size of the files of all downloads from a server (`Lo
 - If manual downloads push the total over the limit and Delete finished books is on, the periodic cleanup also deletes finished books without waiting for the delay, longest finished first, until the total fits.
 - With Delete finished books off, the limit only stops auto downloads that don't fit; nothing is deleted to make room. Episodes are never deleted to make room.
 
+### When episodes don't fit the limit
+
+- After a check that skipped episodes for the limit, one quiet notification says that some new episodes don't fit, and Settings shows how many. Smaller episodes can still be downloaded. Later checks with the same result stay silent; under another limit the notification is shown again with the new number. It goes away once a check finds room for everything, or when the limit or auto download is switched off.
+- A podcast that could not be loaded does not count as room found if it was one of those that did not fit, unless the limit was raised.
+- Raising or switching off the limit while episodes are skipped starts a check at once (after the running one, if any), under the usual Wi-Fi and charging conditions. This check runs no episode retention. If the limit changes during a check, its count is dropped and it runs again. Settings hides the line while the limit is above the one the episodes were counted under.
+- Not fitting the limit is by itself no reason for the background work to retry a check, unless the check removed episodes after one did not fit. Other failures and a busy check are retried as before.
+
 ## After a background delete
 
 The app reloads its local projections after eviction. The retained local item is marked unavailable with the existing flag; server item pages can offer streaming or a new download. History remains attached to its stable identity.

@@ -59,6 +59,38 @@ object AutoDownloadPolicy {
   fun keepCountFor(entry: PodcastAutoDownloadEntry, settings: DeviceSettings): Int =
           entry.keepCount ?: settings.autoDownloadKeepCount
 
+  /** Another check is worth it after a podcast failed, or when this one freed room after something did not fit. */
+  fun shouldRepeat(failedPodcasts: Int, removedAfterSkip: Int): Boolean = failedPodcasts > 0 || removedAfterSkip > 0
+
+  /** What a finished check does with its count of episodes that did not fit the limit. */
+  enum class LimitOutcome { CLEAR, KEEP, PUBLISH, KEEP_AND_REPEAT, CLEAR_AND_REPEAT }
+
+  /** A null limit means no limit. The "previous" values are those the stored count was published with. */
+  fun limitOutcome(
+          limitChanged: Boolean,
+          limitNow: Long?,
+          autoOn: Boolean,
+          skipped: Int,
+          failedIds: Set<String>,
+          previousCount: Int,
+          previousIds: Set<String>,
+          previousLimit: Long?
+  ): LimitOutcome = when {
+    !autoOn -> LimitOutcome.CLEAR
+    // What a check counted under a limit that changed meanwhile is stale
+    limitChanged -> if (limitNow == null) LimitOutcome.CLEAR_AND_REPEAT else LimitOutcome.KEEP_AND_REPEAT
+    limitNow == null -> LimitOutcome.CLEAR
+    skipped > 0 -> LimitOutcome.PUBLISH
+    // A count saved without its podcasts: any of the failed ones may be among them
+    previousCount > 0 && previousIds.isEmpty() && previousLimit == null && failedIds.isNotEmpty() -> LimitOutcome.KEEP
+    unchecked(previousIds, failedIds, limitNow, previousLimit).isNotEmpty() -> LimitOutcome.KEEP
+    else -> LimitOutcome.CLEAR
+  }
+
+  /** Podcasts that did not fit and could not be loaded now: that says nothing about room, unless the limit grew. */
+  fun unchecked(previousIds: Set<String>, failedIds: Set<String>, limitNow: Long, previousLimit: Long?): Set<String> =
+          if (previousLimit != null && limitNow > previousLimit) emptySet() else previousIds.intersect(failedIds)
+
   /** The [keepCount] newest candidates; items without a publish date count as the oldest. */
   fun <T> newestWindow(items: List<T>, keepCount: Int, publishedAt: (T) -> Long?, isCandidate: (T) -> Boolean): List<T> {
     if (keepCount <= 0) return emptyList()

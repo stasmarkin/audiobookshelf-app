@@ -636,15 +636,10 @@ class AbsDatabase : Plugin() {
     val newDeviceSettings = jacksonMapper.readValue<DeviceSettings>(call.data.toString())
 
     Handler(Looper.getMainLooper()).post {
-      // Written only by setDownloadStorage; otherwise any settings save from JS would reset it
-      newDeviceSettings.downloadStorage = DeviceManager.deviceData.deviceSettings?.downloadStorage ?: "internal"
-      DeviceManager.deviceData.deviceSettings = newDeviceSettings
-      DeviceManager.dbManager.saveDeviceData(DeviceManager.deviceData)
+      AutoDeleteManager.applySettings(mainActivity, newDeviceSettings)
 
       GlobalScope.launch(Dispatchers.IO) {
         try {
-          // A count left from a pass under a limit that is now off would keep showing in Settings
-          if (newDeviceSettings.downloadsLimitGb == 0) AutoDeleteManager.setSkippedForLimit(mainActivity, 0)
           AutoDownloadScheduler.reschedule(mainActivity)
           AutoDeleteScheduler.reschedule(mainActivity)
         } catch (e: Exception) {

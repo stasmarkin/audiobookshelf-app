@@ -235,7 +235,7 @@
       </div>
       <p class="text-xs text-fg-muted pb-1">{{ $strings.MessageDownloadsLimitHelp }}</p>
       <p v-if="downloadsStorageText" class="text-xs text-fg-muted pt-1">{{ downloadsStorageText }}</p>
-      <p v-if="downloadsStorage && downloadsStorage.skippedForLimit > 0 && settings.downloadsLimitGb > 0 && settings.autoDownloadEnabled" class="text-xs text-fg-muted pt-1">{{ $getString('LabelDownloadsSkippedForLimit', [downloadsStorage.skippedForLimit]) }}</p>
+      <p v-if="showsSkippedForLimit" class="text-xs text-warning pt-1">{{ $getString('LabelDownloadsSkippedForLimit', [downloadsStorage.skippedForLimit]) }}</p>
     </template>
 
     <!-- Podcast auto download settings -->
@@ -336,7 +336,7 @@
 
 <script>
 import { Dialog } from '@capacitor/dialog'
-import { AUTO_DELETE_DELAY_DAYS, autoDeleteNeedsConfirmation, DOWNLOADS_LIMIT_GB, downloadsFreeBytes, normalizeDelayDays, normalizeLimitGb } from '@/utils/autoDeleteSettings'
+import { AUTO_DELETE_DELAY_DAYS, autoDeleteNeedsConfirmation, DOWNLOADS_LIMIT_GB, downloadsFreeBytes, normalizeDelayDays, normalizeLimitGb, showsSkippedForLimit } from '@/utils/autoDeleteSettings'
 import jumpLabelMixin from '@/mixins/jumpLabel'
 import diagnosticLogMixin from '@/mixins/diagnosticLog'
 import { AbsDatabase, AbsDownloader } from '@/plugins/capacitor'
@@ -570,6 +570,9 @@ export default {
     },
     downloadsLimitOption() {
       return this.downloadsLimitItems.find((i) => i.value === this.settings.downloadsLimitGb)?.text || 'Error'
+    },
+    showsSkippedForLimit() {
+      return showsSkippedForLimit(this.downloadsStorage, this.settings)
     },
     downloadsStorageText() {
       const info = this.downloadsStorage

@@ -22,6 +22,7 @@ import app.absplus.android.models.DownloadItem
 import app.absplus.android.models.User
 import app.absplus.android.player.PlayerNotificationService
 import app.absplus.android.plugins.AbsLogger
+import app.absplus.android.services.DownloadService
 import com.anggrayudi.storage.file.DocumentFileCompat
 import java.io.File
 
@@ -30,6 +31,9 @@ object AutoDeleteManager {
   private const val TAG = "AutoDeleteManager"
   private const val PREFS = "absplus_auto_delete"
   private const val KEY_SKIPPED_FOR_LIMIT = "skippedForLimit"
+  private const val KEY_LIMIT_NOTIFIED = "limitNotified"
+  private const val KEY_SKIPPED_PODCASTS = "skippedPodcastIds"
+  private const val KEY_SKIPPED_AT_LIMIT = "skippedAtLimit"
 
   /** Called after a pass deleted something, so the UI can reload its local items. */
   @Volatile var onDeleted: (() -> Unit)? = null
@@ -43,10 +47,63 @@ object AutoDeleteManager {
 
   private class Collected(val targets: List<Target>, val usedBytes: Long, val unavailable: Boolean)
 
+  /** Held while the limit settings change and while a check publishes what did not fit, so a stale count is never written. */
+  val limitLock = Any()
+
+  /** Grows with every change of the effective limit, so a check notices one that was changed and changed back. */
+  @Volatile var limitVersion = 0L
+    private set
+
+  /** What the last published check left behind: how much did not fit, of which podcasts and under which limit. */
+  data class LimitState(val count: Int, val podcastIds: Set<String>, val limitBytes: Long?, val notified: Boolean)
+
   fun getSkippedForLimit(ctx: Context): Int = prefs(ctx).getInt(KEY_SKIPPED_FOR_LIMIT, 0)
 
-  fun setSkippedForLimit(ctx: Context, count: Int) {
-    prefs(ctx).edit().putInt(KEY_SKIPPED_FOR_LIMIT, count).apply()
+  fun limitState(ctx: Context): LimitState = synchronized(limitLock) {
+    val prefs = prefs(ctx)
+    LimitState(
+            getSkippedForLimit(ctx),
+            prefs.getStringSet(KEY_SKIPPED_PODCASTS, null)?.toSet() ?: emptySet(),
+            if (prefs.contains(KEY_SKIPPED_AT_LIMIT)) prefs.getLong(KEY_SKIPPED_AT_LIMIT, 0) else null,
+            prefs.getBoolean(KEY_LIMIT_NOTIFIED, false))
+  }
+
+  /** The only writer of the count. It notifies once per exhaustion and again under another limit; 0 ends it. */
+  fun setSkippedForLimit(ctx: Context, count: Int, podcastIds: Set<String> = emptySet()) = synchronized(limitLock) {
+    val prefs = prefs(ctx)
+    val editor = prefs.edit().putInt(KEY_SKIPPED_FOR_LIMIT, count)
+    if (count > 0) {
+      editor.putStringSet(KEY_SKIPPED_PODCASTS, podcastIds)
+      val limit = AutoDeletePolicy.limitBytes(settings())
+      val otherLimit = limit != null && prefs.getLong(KEY_SKIPPED_AT_LIMIT, limit) != limit
+      if (limit != null) editor.putLong(KEY_SKIPPED_AT_LIMIT, limit) else editor.remove(KEY_SKIPPED_AT_LIMIT)
+      if (otherLimit || !prefs.getBoolean(KEY_LIMIT_NOTIFIED, false)) {
+        DownloadService.showLimitReached(ctx, settings().downloadsLimitGb)
+        editor.putBoolean(KEY_LIMIT_NOTIFIED, true)
+      }
+    } else {
+      editor.remove(KEY_SKIPPED_PODCASTS).remove(KEY_SKIPPED_AT_LIMIT).remove(KEY_LIMIT_NOTIFIED)
+      DownloadService.hideLimitReached(ctx)
+    }
+    editor.apply()
+  }
+
+  /** Saves device settings from the app; a limit that stopped auto downloads and is now off or higher starts a check. */
+  fun applySettings(ctx: Context, newSettings: DeviceSettings) {
+    val repeat = synchronized(limitLock) {
+      val oldLimit = AutoDeletePolicy.limitBytes(settings())
+      val skipped = getSkippedForLimit(ctx)
+      // Written only by setDownloadStorage; otherwise any settings save from JS would reset it
+      newSettings.downloadStorage = DeviceManager.deviceData.deviceSettings?.downloadStorage ?: "internal"
+      DeviceManager.deviceData.deviceSettings = newSettings
+      DeviceManager.dbManager.saveDeviceData(DeviceManager.deviceData)
+      val limit = AutoDeletePolicy.limitBytes(newSettings)
+      if (limit != oldLimit) limitVersion++
+      // Cleared here: the next check may wait for Wi-Fi or a charger, and the warning would stay meanwhile
+      if (limit == null || !newSettings.autoDownloadEnabled) setSkippedForLimit(ctx, 0)
+      skipped > 0 && newSettings.autoDownloadEnabled && (limit == null || (oldLimit != null && limit > oldLimit))
+    }
+    if (repeat) AutoDownloadManager.requestCheck(ctx)
   }
 
   private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

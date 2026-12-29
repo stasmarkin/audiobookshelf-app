@@ -92,7 +92,8 @@ class AbsDownloader : Plugin() {
             call.getString("cancel") ?: "Cancel",
             call.getString("moveToSd") ?: DownloadServiceHost.DEFAULT_MOVE_TO_SD,
             call.getString("moveToInternal") ?: DownloadServiceHost.DEFAULT_MOVE_TO_INTERNAL,
-            call.getString("pausedBySystem") ?: DownloadServiceHost.DEFAULT_PAUSED_BY_SYSTEM)
+            call.getString("pausedBySystem") ?: DownloadServiceHost.DEFAULT_PAUSED_BY_SYSTEM,
+            call.getString("limitReached") ?: DownloadServiceHost.DEFAULT_LIMIT_REACHED)
     call.resolve()
   }
 
@@ -255,10 +256,13 @@ class AbsDownloader : Plugin() {
   fun getDownloadsStorage(call: PluginCall) {
     GlobalScope.launch(Dispatchers.IO) {
       try {
+        val skipped = AutoDeleteManager.limitState(mainActivity)
         call.resolve(
           JSObject()
             .put("usedBytes", AutoDeleteManager.usedBytes(mainActivity))
-            .put("skippedForLimit", AutoDeleteManager.getSkippedForLimit(mainActivity))
+            .put("skippedForLimit", skipped.count)
+            // Absent for a count saved before the limit was recorded with it
+            .put("skippedAtLimitGb", skipped.limitBytes?.let { (it / (1024L * 1024 * 1024)).toInt() })
         )
       } catch (e: Exception) {
         AbsLogger.error(tag, "getDownloadsStorage failed (${e.javaClass.simpleName}: ${e.message})")

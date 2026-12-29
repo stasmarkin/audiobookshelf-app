@@ -19,6 +19,12 @@ export function downloadsFreeBytes(status) {
   return sd && sd.mounted === true && sd.uuid === setting.slice(3) && typeof sd.freeBytes === 'number' ? sd.freeBytes : null
 }
 
+// A count published under a lower limit than the current one is out of date until the next check
+export function showsSkippedForLimit(storage, settings) {
+  if (!(storage?.skippedForLimit > 0) || !(settings.downloadsLimitGb > 0) || !settings.autoDownloadEnabled) return false
+  return !(settings.downloadsLimitGb > storage.skippedAtLimitGb && storage.skippedAtLimitGb > 0)
+}
+
 // Turning auto delete on starts a cleanup check at once, which can remove files, so only Off -> On asks first.
 // Turning it off, or repeating the current state, never asks.
 export function autoDeleteNeedsConfirmation(current, requested) {
