@@ -292,6 +292,36 @@ class QueueAdvanceTest {
     assertEquals(listOf(b.id), closed)
   }
 
+  @Test fun aToggleAfterPlayWhileLoadingPausesAgain() {
+    queueAB()
+    service.advancePlaylistQueue(playWhenReady = false)
+    assertTrue(service.playPause())
+    assertFalse(service.playPause())
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun unpluggedHeadphonesWhileLoadingLeaveTheNextEpisodePaused() {
+    queueAB()
+    service.advancePlaylistQueue()
+    f.ctx.sendBroadcast(android.content.Intent(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+    f.idle()
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun aLateAnswerForTheSessionInUseDoesNotCloseIt() {
+    val closed = mutableListOf<String>()
+    service.closeUnusedSession = { closed += it }
+    queueAB()
+    service.advancePlaylistQueue()
+    service.seekPlayer(100_000L)
+    service.currentPlaybackSession = b
+    f.answer(b)
+    assertTrue(closed.isEmpty())
+    assertTrue(f.prepared.isEmpty())
+  }
+
   @Test fun cellularDataIsCheckedBeforeEveryRetry() {
     queueAB()
     service.advancePlaylistQueue()

@@ -10,7 +10,7 @@ Audiobookshelf+ changes by release. Earlier releases, their `versionCode`s and d
   For every queue, including playlists and series: if the next item cannot start (cellular streaming not allowed, or the
   server does not answer) Play tries again instead of replaying the ended one, an end-of-chapter sleep timer at the end
   of an item stops there and the next one does not start by itself, and the **Downloaded** filter of a downloaded podcast no longer shows an empty
-  list. Verified on an emulator, not yet on a device.
+  list. Verified on an emulator except the cellular rule and removed downloads; not yet on a device.
 - **Play Next for an episode that isn't downloaded** (contributed by Stanislav Markin): if other episodes of the podcast
   were downloaded, Play Next and Add to Queue on the podcast or episode page played those instead. The chosen episode is
   now streamed.

@@ -618,6 +618,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       override fun onReceive(context: Context?, intent: Intent?) {
         if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
           DLog.d(tag, "ACTION_AUDIO_BECOMING_NOISY received — ensuring player is paused")
+          // The next item may still be loading: it must not start on the speaker
+          playRequestDuringAdvance = false
           try {
             if (mPlayer.playWhenReady) {
               mPlayer.playWhenReady = false
@@ -1590,8 +1592,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     currentPlayer.pause()
   }
 
+  /** Play was pressed while the next item loads: nothing sounds yet, but a toggle now means Pause. */
+  fun isPlayPending() = isAdvancing && playRequestDuringAdvance == true
+
   fun playPause(): Boolean {
-    return if (currentPlayer.isPlaying) {
+    return if (currentPlayer.isPlaying || isPlayPending()) {
       pause()
       false
     } else {

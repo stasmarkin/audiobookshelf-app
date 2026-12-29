@@ -725,6 +725,7 @@ test('every surface sends Play Next and Add to Queue through the shared events a
   // The item and episode menus, and the playlist rows through the item menu, offer both actions
   const itemMenu = await read('../components/modals/ItemMoreMenuModal.vue')
   assert.match(itemMenu, /value: 'playNext'/)
+  assert.match(itemMenu, /return queueEntryForItem\(this\.libraryItem, this\.episode, this\.isConnectedToServer\)/)
   assert.match(itemMenu, /\$emit\('play-next', this\.queueEntry\)/)
   assert.match(itemMenu, /\$emit\('add-to-queue', this\.queueEntry\)/)
   const episodePage = await read('../pages/item/_id/_episode/index.vue')

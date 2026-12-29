@@ -195,7 +195,7 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
             DLog.d(tag, "handleCallMediaButton: Media Play/Pause")
             // With no prepared session, play() restores the last session (see restoreLastPlaybackSession)
 
-            if (playerNotificationService.mPlayer.isPlaying) {
+            if (playerNotificationService.mPlayer.isPlaying || playerNotificationService.isPlayPending()) {
               if (0 == mediaButtonClickCount) playerNotificationService.pause()
               handleMediaButtonClickCount()
             } else {
@@ -214,7 +214,7 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
           KeyEvent.KEYCODE_HEADSETHOOK -> {
             DLog.d(tag, "handleCallMediaButton: Headset Hook")
             if (0 == mediaButtonClickCount) {
-              if (playerNotificationService.mPlayer.isPlaying)
+              if (playerNotificationService.mPlayer.isPlaying || playerNotificationService.isPlayPending())
                 playerNotificationService.pause()
               else
                 playerNotificationService.play()

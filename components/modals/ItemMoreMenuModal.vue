@@ -11,6 +11,7 @@
 import { deleteFailureMessage } from '@/utils/deleteResult'
 import { Dialog } from '@capacitor/dialog'
 import { AbsFileSystem } from '@/plugins/capacitor'
+import { queueEntryForItem } from '@/utils/playbackQueue'
 
 export default {
   props: {
@@ -196,15 +197,7 @@ export default {
     },
     // The item as the queue stores it (see utils/playbackQueue.js): server identity plus the local copy when there is one
     queueEntry() {
-      return {
-        libraryItemId: this.serverLibraryItemId || this.localLibraryItemId,
-        episodeId: this.serverEpisodeId || this.localEpisodeId,
-        localLibraryItem: this.localLibraryItem,
-        localEpisode: this.localEpisode,
-        libraryItem: this.isLocal ? null : this.libraryItem,
-        displayTitle: this.episode?.title || this.title,
-        displayAuthor: this.mediaMetadata.authorName
-      }
+      return queueEntryForItem(this.libraryItem, this.episode, this.isConnectedToServer)
     },
     localLibraryItem() {
       if (this.isLocal) return this.libraryItem
