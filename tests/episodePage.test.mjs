@@ -13,6 +13,7 @@ const { findLocalCopy } = await importSource('../utils/localCopy.js')
 const { isCopyOfActiveServer } = await importSource('../utils/progressTarget.js')
 const podcastEpisodes = await importSource('../utils/podcastEpisodes.js')
 const { createDebouncer } = await importSource('../utils/catalogRefresh.js')
+const { pickPodcastEpisode } = await import(`data:text/javascript;base64,${Buffer.from(`${await read('../utils/podcastEpisodes.js')}\n${(await read('../utils/podcastQueue.js')).replace(/^import .*$/m, '')}`).toString('base64')}`)
 const templateOf = (source) => source.match(/<template>([\s\S]*)<\/template>/)[1]
 const flush = async (n = 30) => {
   for (let i = 0; i < n; i++) await Promise.resolve()
@@ -23,7 +24,7 @@ const strings = { LabelRequiresServer: 'Requires the server', LabelNotAvailableO
 async function load(path, deps = {}) {
   const script = (await read(path)).match(/<script>([\s\S]*?)<\/script>/)[1]
   const names = [...script.matchAll(/^import\s+(?:\{([^}]+)\}|(\w+))\s+from/gm)].flatMap((m) => (m[1] ? m[1].split(',').map((n) => n.split(' as ').pop().trim()) : [m[2]]))
-  const known = { requiresServer, findLocalCopy, isCopyOfActiveServer, ...podcastEpisodes }
+  const known = { requiresServer, findLocalCopy, isCopyOfActiveServer, ...podcastEpisodes, pickPodcastEpisode }
   const sandbox = { console: { ...console, log() {}, error() {}, warn() {} }, setTimeout: () => 0, ...Object.fromEntries(names.map((n) => [n, n in known ? known[n] : {}])), ...deps }
   vm.runInNewContext(script.replace(/^import .*$/gm, '').replace('export default', 'globalThis.component ='), sandbox)
   return sandbox.component
@@ -62,6 +63,7 @@ const storeOf = ({ serverState = 'offline', activeServerConfigId = 'a', user = n
     getHasActiveServer: activeServerConfigId != null,
     'user/getUserCanDownload': true,
     'user/getUserMediaProgress': () => null,
+    'user/getUserSetting': () => null,
     'user/getIsAdminOrUp': true,
     'globals/getLocalMediaProgressById': () => null,
     'globals/getDownloadItem': () => null,
@@ -149,7 +151,7 @@ test('a partly downloaded podcast offline', async () => {
     const store = storeOf()
     const libraryItem = { ...podcast(), localLibraryItem: copies[0] || null }
     const emitted = []
-    const view = bind(def, { libraryItem, libraryItemId: 'pod1', detailLevel: 'expanded', $store: store, $eventBus: { $emit: (n, p) => emitted.push([n, p]) }, $strings: strings })
+    const view = bind(def, { libraryItem, libraryItemId: 'pod1', detailLevel: 'expanded', $store: store, $eventBus: { $emit: (n, p) => emitted.push([n, p]) }, $strings: strings, $platform: 'android' })
     return { view, emitted }
   }
   const partly = await itemPage(localItems)

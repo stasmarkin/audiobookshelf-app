@@ -78,11 +78,11 @@ test('entries are slim, pair a download only when that episode is downloaded, an
   const extra = { selectedEpisodeId: 'local_e3', localLibraryItem: localCopy('e3', 'e2') }
   const items = podcastQueueItems(params(extra))
   assert.deepEqual(nativeQueueItems(items), [
-    { libraryItemId: 'local_p', episodeId: 'local_e3' },
-    { libraryItemId: 'local_p', episodeId: 'local_e2' },
+    { libraryItemId: 'p', episodeId: 'e3' },
+    { libraryItemId: 'p', episodeId: 'e2' },
     { libraryItemId: 'p', episodeId: 'e1' }
   ])
-  assert.equal(items[2].localLibraryItem, null)
+  assert.deepEqual(items.map((item) => item.localLibraryItem?.id || null), ['local_p', 'local_p', null], 'native plays the copies it finds')
   assert.deepEqual(
     items.map((item) => !!item.auto),
     [false, true, true]
@@ -99,8 +99,8 @@ test('a downloaded podcast listed on its own queues local episodes and skips ser
   const libraryItem = localCopy('e1', 'e2', 'e3')
   const items = podcastQueueItems(params({ libraryItem, isLocal: true, selectedEpisodeId: 'e3', server: [done('e2')] }))
   assert.deepEqual(nativeQueueItems(items), [
-    { libraryItemId: 'local_p', episodeId: 'local_e3' },
-    { libraryItemId: 'local_p', episodeId: 'local_e1' }
+    { libraryItemId: 'p', episodeId: 'e3' },
+    { libraryItemId: 'p', episodeId: 'e1' }
   ])
   assert.deepEqual(podcastQueueItems(params({ libraryItem, isLocal: true, selectedEpisodeId: 'e3', useLocal: false }))[0].localLibraryItem, null)
 })

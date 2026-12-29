@@ -597,7 +597,7 @@ test('awaiting server shows a label and keeps the player open', async () => {
   vm.runInNewContext(strip(await read('../components/app/AudioPlayerContainer.vue')), containerSandbox)
   const toasts = []
   const bus = { $on: () => {}, $off: () => {} }
-  const container = { $store: { ...store, getters: { 'user/getUserSetting': () => 1 } }, $toast: { error: (m) => toasts.push(m), info: () => {} }, $eventBus: bus }
+  const container = { $store: { ...store, subscribe: () => () => {}, getters: { 'user/getUserSetting': () => 1 } }, $toast: { error: (m) => toasts.push(m), info: () => {} }, $eventBus: bus }
   for (const [name, fn] of Object.entries(containerSandbox.component.methods)) container[name] = fn.bind(container)
   await containerSandbox.component.mounted.call(container)
 
