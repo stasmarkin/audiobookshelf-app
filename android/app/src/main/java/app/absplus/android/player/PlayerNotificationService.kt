@@ -56,13 +56,7 @@ import com.google.android.exoplayer2.audio.AudioAttributes
 import com.google.android.exoplayer2.ext.mediasession.MediaSessionConnector
 import com.google.android.exoplayer2.ext.mediasession.MediaSessionConnector.CustomActionProvider
 import com.google.android.exoplayer2.ext.mediasession.TimelineQueueNavigator
-import com.google.android.exoplayer2.extractor.DefaultExtractorsFactory
-import com.google.android.exoplayer2.extractor.mp3.Mp3Extractor
-import com.google.android.exoplayer2.source.MediaSource
-import com.google.android.exoplayer2.source.ProgressiveMediaSource
-import com.google.android.exoplayer2.source.hls.HlsMediaSource
 import com.google.android.exoplayer2.ui.PlayerNotificationManager
-import com.google.android.exoplayer2.upstream.*
 import java.util.*
 import kotlin.concurrent.schedule
 import kotlinx.coroutines.CoroutineScope
@@ -715,55 +709,9 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     isMediaButtonPlaceholderForeground = false
 
     if (mPlayer == currentPlayer) {
-      val mediaSource: MediaSource
+      mPlayer.setMediaSources(trackMediaSources(ctx, playbackSession, mediaItems, channelId))
 
-      if (playbackSession.isLocal) {
-        AbsLogger.info("PlayerNotificationService", "preparePlayer: Playing local item ${currentPlaybackSession?.mediaItemId}.")
-        val dataSourceFactory = DefaultDataSource.Factory(ctx)
-
-        val extractorsFactory = DefaultExtractorsFactory()
-        extractorsFactory.setConstantBitrateSeekingEnabled(true)
-
-        if (DeviceManager.deviceData.deviceSettings?.enableMp3IndexSeeking == true) {
-          // @see
-          // https://exoplayer.dev/troubleshooting.html#why-is-seeking-inaccurate-in-some-mp3-files
-          extractorsFactory.setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
-        }
-
-        mediaSource =
-                ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                        .createMediaSource(mediaItems[0])
-      } else if (!playbackSession.isHLS) {
-        AbsLogger.info("PlayerNotificationService", "preparePlayer: Direct playing item ${currentPlaybackSession?.mediaItemId}.")
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-
-        val extractorsFactory = DefaultExtractorsFactory()
-        extractorsFactory.setConstantBitrateSeekingEnabled(true)
-
-        if (DeviceManager.deviceData.deviceSettings?.enableMp3IndexSeeking == true) {
-          // @see
-          // https://exoplayer.dev/troubleshooting.html#why-is-seeking-inaccurate-in-some-mp3-files
-          extractorsFactory.setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
-        }
-
-        dataSourceFactory.setUserAgent(channelId)
-        mediaSource =
-                ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                        .createMediaSource(mediaItems[0])
-      } else {
-        AbsLogger.info("PlayerNotificationService", "preparePlayer: Playing HLS stream of item ${currentPlaybackSession?.mediaItemId}.")
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
-        dataSourceFactory.setUserAgent(channelId)
-        dataSourceFactory.setDefaultRequestProperties(
-                hashMapOf("Authorization" to "Bearer ${DeviceManager.token}")
-        )
-        mediaSource = HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItems[0])
-      }
-      mPlayer.setMediaSource(mediaSource)
-
-      // Add remaining media items if multi-track
       if (mediaItems.size > 1) {
-        currentPlayer.addMediaItems(mediaItems.subList(1, mediaItems.size))
         DLog.d(tag, "currentPlayer total media items ${currentPlayer.mediaItemCount}")
 
         val currentTrackIndex = playbackSession.getCurrentTrackIndex()
