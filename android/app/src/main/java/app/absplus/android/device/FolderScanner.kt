@@ -10,6 +10,8 @@ import app.absplus.android.data.*
 import app.absplus.android.managers.LocalItemLocks
 import app.absplus.android.models.DownloadItem
 import app.absplus.android.models.DownloadItemPart
+import app.absplus.android.sync.SyncEngine
+import app.absplus.android.sync.serverProgressOf
 import app.absplus.android.plugins.AbsLogger
 import java.io.File
 
@@ -275,11 +277,15 @@ class FolderScanner(
       result.localMediaProgress =
               repointLocalProgress(savedProgress, item.libraryItemId, item.serverConnectionConfigId, item.serverAddress, item.serverUserId)
       DeviceManager.dbManager.saveLocalMediaProgressLocked(savedProgress)
+      // Sent on the next reconcile with the corrected server item if newer than its progress there
+      SyncEngine.importPaperProgress(listOf(savedProgress))
     } else if (existingLocal != null) {
       Log.d(tag, "Keeping local progress ${existingLocal.id}: a scan never writes over existing listening")
       // Only this account's own record is reported to the UI; another owner's record is left alone and not shown
       // (read again: the UI is told what is there now, not what was there when the scan looked)
       result.localMediaProgress = (DeviceManager.dbManager.getLocalMediaProgress(progressId) ?: existingLocal).takeIf { sameProgressOwner(it, item) }
+      // Into userdata.db before the download's server snapshot is merged below: newer listening there is not replaced by it
+      result.localMediaProgress?.let { SyncEngine.importPaperProgress(listOf(it)) }
     } else item.userMediaProgress?.let { progress ->
       val seed =
               LocalMediaProgress(
@@ -316,6 +322,13 @@ class FolderScanner(
       localItem.isInvalid = false
     }
     DeviceManager.dbManager.saveLocalLibraryItem(localItem)
+    // An evicted copy's kept history is the same item's progress, so the server's snapshot still competes with it
+    if (savedProgress == null || retainedEvictionHistory) {
+      // The snapshot above is from when the download was requested; userdata.db may know newer progress. After the
+      // copy is saved: the write finds the copy to mirror into.
+      val snapshot = item.userMediaProgress?.let(::serverProgressOf)
+      SyncEngine.launchWrite { it.onCopyDownloaded(item.serverConnectionConfigId, item.libraryItemId, item.episodeId, snapshot) }
+    }
     callback(result)
   }
 
