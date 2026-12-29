@@ -95,6 +95,7 @@ export default {
       default: () => {}
     },
     isLocal: Boolean,
+    queueSource: Object,
     sortKey: String,
     autoDownloaded: Boolean
   },
@@ -277,12 +278,14 @@ export default {
             libraryItemId: this.localLibraryItemId,
             episodeId: this.localEpisode.id,
             serverLibraryItemId: this.libraryItemId,
-            serverEpisodeId: this.episode.id
+            serverEpisodeId: this.episode.id,
+            queueSource: this.queueSource
           })
         } else {
           this.$eventBus.$emit('play-item', {
             libraryItemId: this.libraryItemId,
-            episodeId: this.episode.id
+            episodeId: this.episode.id,
+            queueSource: this.queueSource
           })
         }
       }

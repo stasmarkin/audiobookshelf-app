@@ -10,7 +10,7 @@ import vm from 'node:vm'
 
 const read = async (path) => (await readFile(new URL(path, import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
 const helperSource = await read('../utils/playbackQueue.js')
-const { insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, withTimeout } = await import(`data:text/javascript;base64,${Buffer.from(helperSource).toString('base64')}`)
+const { insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, takeAutoItem, pruneAutoItems, withTimeout } = await import(`data:text/javascript;base64,${Buffer.from(helperSource).toString('base64')}`)
 
 // Store module as Nuxt builds it: state factory, getters and mutations (imports are not needed by these)
 const storeSource = (await read('../store/index.js')).replace(/^import .*$/gm, '').replace(/^export const (\w+) =/gm, 'globalThis.$1 =')
@@ -56,7 +56,7 @@ function persistentPreferences() {
 
 // One UI instance (a fresh WebView): new store and container, same persisted Preferences
 function uiInstance(prefs, native = {}) {
-  const sandbox = { AbsAudioPlayer: native, AbsLogger: { info: async () => {} }, CellularPermissionHelpers: {}, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, withTimeout, console: { ...console, log: () => {} } }
+  const sandbox = { AbsAudioPlayer: native, AbsLogger: { info: async () => {} }, CellularPermissionHelpers: {}, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, takeAutoItem, pruneAutoItems, withTimeout, console: { ...console, log: () => {} } }
   vm.runInNewContext(containerScript, sandbox)
   const state = storeSandbox.state()
   const store = {

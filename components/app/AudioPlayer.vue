@@ -845,8 +845,8 @@ export default {
     setIsCheckingServerProgress(value) {
       this.isCheckingServerProgress = !!value
     },
-    play() {
-      AbsAudioPlayer.playPlayer()
+    play({ restartIfEnded = false } = {}) {
+      AbsAudioPlayer.playPlayer({ restartIfEnded })
       this.startPlayInterval()
       this.isPlaying = true
     },

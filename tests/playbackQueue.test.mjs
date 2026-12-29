@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 // Load the Nuxt ES module without changing this project's CommonJS package type.
 const helperSource = await readFile(new URL('../utils/playbackQueue.js', import.meta.url), 'utf8')
-const { downloadedBookItems, fetchSeriesBooks, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryForItem, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, withTimeout } = await import(
+const { downloadedBookItems, fetchSeriesBooks, insertQueueItem, takeAutoItem: takeAuto, pruneAutoItems: prune, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryForItem, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, takeAutoItem, pruneAutoItems, withTimeout } = await import(
   `data:text/javascript;base64,${Buffer.from(helperSource).toString('base64')}`
 )
 
@@ -217,7 +217,7 @@ async function container(native) {
     .match(/<script>([\s\S]*?)<\/script>/)[1]
     .replace(/^import .*$/gm, '')
     .replace('export default', 'globalThis.component =')
-  const sandbox = { AbsAudioPlayer: native, AbsLogger: { info: async () => {} }, CellularPermissionHelpers: {}, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, withTimeout, console: { ...console, log: () => {} } }
+  const sandbox = { AbsAudioPlayer: native, AbsLogger: { info: async () => {} }, CellularPermissionHelpers: {}, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, takeAutoItem, pruneAutoItems, withTimeout, console: { ...console, log: () => {} } }
   vm.runInNewContext(script, sandbox)
   const ctx = context([local('1'), local('2')])
   ctx.$diag = { debug: () => {} }
@@ -725,4 +725,23 @@ test('every surface sends Play Next and Add to Queue through the shared events a
   assert.match(episodePage, /\$emit\('add-to-queue', this\.queueEntry\)/)
   // A podcast series is not an episode: the series cards and the series-level menu never queue
   assert.doesNotMatch(await read('../components/cards/LazySeriesCard.vue'), /show-queue-actions/)
+})
+
+test('autoplay entries stay behind what the user queues, and only waiting ones are moved or dropped', () => {
+  const entry = (episodeId, extra = {}) => ({ libraryItemId: 'p', episodeId, ...extra })
+  const list = (items) => items.map((item) => item.episodeId).join(' ')
+  const items = [entry('A'), entry('M'), entry('B', { auto: true }), entry('C', { auto: true, keepFinished: true })]
+
+  assert.equal(list(insertQueueItem(items, 0, entry('X'), 'end')), 'A M X B C')
+  assert.equal(list(insertQueueItem([items[0], items[2]], 0, entry('X'), 'end')), 'A X B')
+  assert.equal(list(insertQueueItem(items, 0, entry('X'), 'next')), 'A X M B C')
+  assert.equal(list(insertQueueItem([entry('A'), entry('M')], 0, entry('X'), 'end')), 'A M X')
+
+  assert.equal(list(takeAuto(items, 0, entry('B'))), 'A M C')
+  assert.equal(list(takeAuto(items, 2, entry('B'))), 'A M B C', 'the playing entry stays')
+  assert.equal(list(takeAuto(items, 0, entry('M'))), 'A M B C', 'the user’s entry stays')
+
+  assert.equal(list(prune(items, 0, { isFinished: () => true })), 'A M C')
+  assert.equal(list(prune(items, 0, { isFinished: () => false, dropAll: true })), 'A M')
+  assert.equal(prune(items, 0, { isFinished: () => false }), null)
 })

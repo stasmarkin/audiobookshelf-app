@@ -15,7 +15,8 @@ export const state = () => ({
     podcastEpisodesOrderBy: 'publishedAt',
     podcastEpisodesOrderDesc: null,
     podcastEpisodesFilterBy: 'incomplete',
-    podcastEpisodesOrderOverrides: {}
+    podcastEpisodesOrderOverrides: {},
+    podcastAutoplayNext: true
   }
 })
 

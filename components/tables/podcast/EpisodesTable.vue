@@ -39,7 +39,7 @@
     </div>
 
     <template v-for="episode in episodesSorted">
-      <tables-podcast-episode-row :episode="episode" :local-episode="localEpisodeMap[episode.id]" :library-item-id="libraryItemId" :local-library-item-id="localLibraryItemId" :is-local="isLocal" :sort-key="sortKey" :auto-downloaded="autoEpisodeIds.includes(episode.id)" :key="episode.id" @showMore="showEpisodeMenu" />
+      <tables-podcast-episode-row :episode="episode" :local-episode="localEpisodeMap[episode.id]" :library-item-id="libraryItemId" :local-library-item-id="localLibraryItemId" :is-local="isLocal" :sort-key="sortKey" :queue-source="queueSource" :auto-downloaded="autoEpisodeIds.includes(episode.id)" :key="episode.id" @showMore="showEpisodeMenu" />
     </template>
 
     <!-- Huhhh?
@@ -57,7 +57,7 @@
 <script>
 import { Dialog } from '@capacitor/dialog'
 import { AbsDownloader } from '@/plugins/capacitor'
-import { podcastSortOverrideKey, resolvePodcastEpisodeSort, sortPodcastEpisodes } from '@/utils/podcastEpisodes'
+import { episodeMatchesFilter, podcastSortOverrideKey, resolvePodcastEpisodeSort, sortPodcastEpisodes } from '@/utils/podcastEpisodes'
 import queueActions from '@/mixins/queueActions'
 
 export default {
@@ -146,23 +146,12 @@ export default {
       ]
     },
     episodesFiltered() {
-      return this.episodesCopy.filter((ep) => {
-        if (this.filterKey === 'downloaded') {
-          return !!this.localEpisodeMap[ep.id]
-        }
-        var mediaProgress = this.getEpisodeProgress(ep)
-        if (this.filterKey === 'incomplete') {
-          return !mediaProgress?.isFinished
-        } else if (this.filterKey === 'complete') {
-          return mediaProgress?.isFinished
-        } else if (this.filterKey === 'inProgress') {
-          return mediaProgress && !mediaProgress.isFinished
-        } else if (this.filterKey === 'all') {
-          console.log('Filter key is all')
-          return true
-        }
-        return true
-      })
+      return this.episodesCopy.filter((ep) => episodeMatchesFilter(this.filterKey, { progress: this.getEpisodeProgress(ep), isDownloaded: !!this.localEpisodeMap[ep.id] }))
+    },
+    // What playback started from a row continues with
+    queueSource() {
+      const localLibraryItem = this.isLocal ? this.libraryItem : this.libraryItem?.localLibraryItem || null
+      return { sourceType: 'podcast', sourceId: this.libraryItemId, libraryItem: this.libraryItem, localLibraryItem, isLocal: this.isLocal, filter: this.filterKey }
     },
     episodesSorted() {
       return sortPodcastEpisodes(this.episodesFiltered, this.sortKey, this.sortDesc)

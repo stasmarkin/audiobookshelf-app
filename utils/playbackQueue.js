@@ -142,10 +142,29 @@ export function isPlayingOrUpcoming(items, currentIndex, item, session = null) {
   return pending.some((queued) => queueEntryKeys(queued).some((key) => wanted.has(key)))
 }
 
-// 'next' goes right after the current entry, 'end' after the last one. Played entries and the order of the rest never change.
+// 'next' goes right after the current entry, 'end' after the last one, but ahead of what only autoplay queued.
+// Played entries and the order of the rest never change.
 export function insertQueueItem(items, currentIndex, item, position) {
-  if (position === 'next') return [...items.slice(0, currentIndex + 1), item, ...items.slice(currentIndex + 1)]
-  return [...items, item]
+  let after = position === 'next' ? currentIndex : items.length - 1
+  if (position !== 'next' && items.some((queued) => queued.auto)) {
+    after = currentIndex
+    items.forEach((queued, index) => {
+      if (index > currentIndex && !queued.auto) after = index
+    })
+  }
+  return [...items.slice(0, after + 1), item, ...items.slice(after + 1)]
+}
+
+// The queue without the waiting automatic entry for this item, so the user's own can take its place
+export function takeAutoItem(items, currentIndex, item) {
+  const wanted = new Set(queueEntryKeys(item))
+  return items.filter((queued, index) => index <= currentIndex || !queued.auto || !queueEntryKeys(queued).some((key) => wanted.has(key)))
+}
+
+// Waiting automatic entries that were heard meanwhile, or all of them. null when there is nothing to drop.
+export function pruneAutoItems(items, currentIndex, { isFinished, dropAll = false }) {
+  const kept = items.filter((item, index) => index <= currentIndex || !item.auto || (!dropAll && (item.keepFinished || !isFinished(item))))
+  return kept.length === items.length ? null : kept
 }
 
 // A native queue the UI has no display copy of: kept as it is (bare ids) so an insert never drops what native holds.
