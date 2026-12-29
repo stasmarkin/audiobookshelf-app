@@ -10,6 +10,7 @@ import app.absplus.android.data.*
 import app.absplus.android.device.DeviceManager
 import app.absplus.android.managers.DbManager
 import app.absplus.android.player.PlayerNotificationService.PlaylistQueueItem
+import app.absplus.android.sync.SyncEngine
 import com.google.android.exoplayer2.PlaybackParameters
 import com.google.android.exoplayer2.Player
 import io.paperdb.Paper
@@ -85,6 +86,8 @@ class QueueFixture {
 
   fun close() {
     service.sleepTimerManager.cancelSleepTimer()
+    // The created service starts the process-wide engine, which would write into the next tests' Paper
+    SyncEngine.resetForTest()
     Security.removeProvider(PROVIDER)
   }
 

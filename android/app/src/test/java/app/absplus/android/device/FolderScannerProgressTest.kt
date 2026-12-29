@@ -6,6 +6,7 @@ import app.absplus.android.data.*
 import app.absplus.android.managers.DbManager
 import app.absplus.android.models.DownloadItem
 import app.absplus.android.models.DownloadItemPart
+import app.absplus.android.sync.SyncEngine
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import io.paperdb.Paper
 import java.io.File
@@ -33,6 +34,8 @@ class FolderScannerProgressTest {
   private val db get() = DbManager()
 
   @Before fun setup() {
+    // Without the engine only the scan itself writes progress
+    SyncEngine.resetForTest()
     ctx = ApplicationProvider.getApplicationContext()
     Paper.init(ctx)
     listOf("localLibraryItems", "localMediaProgress").forEach { Paper.book(it).destroy() }
