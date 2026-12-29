@@ -103,6 +103,8 @@ private const val PROGRESS_ROW_TIMEOUT_MS = 3_000L
 private const val SERVER_PROGRESS_TIMEOUT_MS = 10_000L
 // A queue start waits this long at most for the awaited item's display; a later one is shown when it arrives
 private const val AWAITING_READ_TIMEOUT_MS = 1_000L
+// How long after the service's own pause AudioManager may still report that pause's sound as active
+private const val OWN_SOUND_TAIL_MS = 700L
 // Within that read: a busy write queue then only loses the awaited item's position
 private const val AWAITING_PROGRESS_BUDGET_MS = 500L
 
@@ -250,6 +252,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     private set
   // The item a queue advance waits on: once the server is back its start goes on as that same advance
   private var awaitedAdvance: PlaylistQueueItem? = null
+  // When the service paused an item the user left for good (endCurrentItem) and what follows is to play by itself. The
+  // player is told nothing about a focus loss while it is paused, so another app may have started since; null again
+  // once the user presses Play
+  private var ownPauseAt: Long? = null
+  internal var isMusicActive: () -> Boolean = { getSystemService(AudioManager::class.java)?.isMusicActive == true }
   // The session left for good (endCurrentItem) while the next item was loading or awaited
   private var leftSessionId: String? = null
   internal var prepareQueuedSession: (PlaybackSession, Boolean, Float) -> Unit = { session, playWhenReady, playbackRate ->
@@ -781,6 +788,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     mediaSessionConnector.setCustomErrorMessage(null)
     if (!isPreparingQueuedItem) {
       leftSessionId = null
+      ownPauseAt = null
       cancelQueueAdvance()
       isQueueAdvance = false
     }
@@ -1408,7 +1416,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   /** Any pause: the app, a headset, the notification, audio becoming noisy, focus loss. */
   fun onPauseRequested() {
     if (awaiting.isAwaiting) awaiting.onUserPause()
-    if (isAdvancing) pauseAdvance()
+    if (isAdvancing || isEndingCurrent) pauseAdvance()
     // A start that is still preparing then prepares paused
     startGate.pause()
   }
@@ -1831,6 +1839,9 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   // Session id and callbacks of an endCurrentItem() that waits for the ended item's final sync
   private var endingItem: Pair<String?, MutableList<() -> Unit>>? = null
+  // Play or Pause pressed during that sync: it is for the next item
+  private var playRequestDuringEnding: Boolean? = null
+  private val isEndingCurrent get() = endingItem?.first?.let { it == currentPlaybackSession?.id } == true
 
   /** [onFailed] runs when there is no next item to move on to, or it could not be loaded. */
   fun advancePlaylistQueue(playWhenReady: Boolean = true, onFailed: (() -> Unit)? = null) {
@@ -1986,8 +1997,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
           }
           session != null -> launchQueueStart(start) {
             applyStreamStart(session, null)
-            if (!isCurrent(start)) closeUnused(session, server)
-            prepareQueued(start, session)
+            prepareQueued(start, session, server)
           }
           retryCount < 3 -> {
             val delay = (retryCount + 1) * 2000L
@@ -2074,12 +2084,35 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     failQueueStart(start, "missing")
   }
 
-  private fun prepareQueued(start: QueueStart, session: PlaybackSession) {
+  /** [server]: the one that gave a streamed [session]. */
+  private fun prepareQueued(start: QueueStart, session: PlaybackSession, server: ServerConnectionConfig? = null) {
+    if (ownPauseAt == null || !isCurrent(start) || !queueStartIntent(start)) return prepareQueuedNow(start, session, server, false)
+    launchQueueStart(start) { prepareQueuedNow(start, session, server, isOtherAppPlaying()) }
+  }
+
+  /** Whether another app plays since the service's own pause ([ownPauseAt]); that player's sound fades out first. */
+  private suspend fun isOtherAppPlaying(): Boolean {
+    // A cast device does not compete with the phone's sound
+    if (getMediaPlayer() == PLAYER_CAST) return false
+    while (isMusicActive()) {
+      val pausedAt = ownPauseAt ?: return false
+      if (SystemClock.elapsedRealtime() - pausedAt >= OWN_SOUND_TAIL_MS) return true
+      delay(50)
+    }
+    return false
+  }
+
+  private fun prepareQueuedNow(start: QueueStart, session: PlaybackSession, server: ServerConnectionConfig?, otherAppPlays: Boolean) {
     if (!isCurrent(start)) {
       DLog.i(tag, "advancePlaylistQueue: replaced or removed - not preparing")
+      if (!session.isLocal) closeUnused(session, server)
       return leaveQueueStart(start)
     }
-    val startPlaying = queueStartIntent(start)
+    // A Play pressed meanwhile cleared ownPauseAt: the user wants the sound here
+    val yields = otherAppPlays && ownPauseAt != null
+    if (yields) DLog.i(tag, "advancePlaylistQueue: another app plays - preparing ${start.item.libraryItemId} paused")
+    val startPlaying = queueStartIntent(start) && !yields
+    ownPauseAt = null
     isAdvancing = false
     leftSessionId = null
     // A paused item starts later by an ordinary Play, which treats the timer as usual
@@ -2130,8 +2163,10 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     }
     val callbacks = mutableListOf(onFinalSync)
     endingItem = endedSessionId to callbacks
+    playRequestDuringEnding = null
     // A paused item moves on to a paused next one
     val wasPlaying = currentPlayer.playWhenReady
+    ownPauseAt = if (wasPlaying) SystemClock.elapsedRealtime() else null
     // Stopped before the pause, so the pause does not start a sync of its own
     mediaProgressSyncer.stop {
       mainHandler.post {
@@ -2140,7 +2175,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
         // Another play request took over while the sync ran
         if (currentPlaybackSession?.id != endedSessionId) return@post
         // Staying on the ended item would let its next Play sync it back to unfinished
-        advancePlaylistQueue(wasPlaying) { if (currentPlaybackSession?.id == endedSessionId) closePlayback() }
+        advancePlaylistQueue(playRequestDuringEnding ?: wasPlaying) { if (currentPlaybackSession?.id == endedSessionId) closePlayback() }
       }
     }
     // The service's own pause: as a user's it would make the next item's start prepare paused
@@ -2488,6 +2523,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
    * nothing prepared and no last session to restore does instead.
    */
   fun play(restartIfEnded: Boolean = false, nothingToRestore: (() -> Unit)? = null) {
+    ownPauseAt = null
     if (awaiting.isAwaiting) {
       // The user's Play may make the service foreground (from the app, or a media button that already did): the wait
       // keeps that, so its item may start later from the background
@@ -2534,6 +2570,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     DLog.i(RESTORE_TAG, "Play received - using existing player/session ${currentPlaybackSession?.mediaItemId}")
     if (currentPlayer.isPlaying) {
       DLog.d(tag, "Already playing")
+      return
+    }
+    if (isEndingCurrent) {
+      DLog.d(tag, "Play received during the last sync of an item left for good")
+      playRequestDuringEnding = true
       return
     }
     if (isAdvancing && !restartIfEnded) {
@@ -2680,6 +2721,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   private fun pauseAdvance() {
     val wasPending = isPlayPending()
     playRequestDuringAdvance = false
+    if (isEndingCurrent) playRequestDuringEnding = false
     if (wasPending) clientEventEmitter?.onPlayingUpdate(false)
   }
 
@@ -2690,7 +2732,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   }
 
   /** Play was pressed while the next item loads: nothing sounds yet, but a toggle now means Pause. */
-  fun isPlayPending() = isAdvancing && playRequestDuringAdvance == true
+  fun isPlayPending() = isAdvancing && playRequestDuringAdvance == true || isEndingCurrent && playRequestDuringEnding == true
 
   fun playPause(): Boolean {
     return if (currentPlayer.isPlaying || isPlayPending()) {
@@ -2804,6 +2846,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   fun closePlayback(calledOnError: Boolean? = false, onFinalSync: (() -> Unit)? = null) {
     if (awaiting.isAwaiting) stopAwaiting(CancelReason.CLOSED) else awaitingPresentation.end()
     startGate.invalidate()
+    ownPauseAt = null
     playlistQueue = emptyList()
     playlistQueueIndex = -1
     pinOwner = null

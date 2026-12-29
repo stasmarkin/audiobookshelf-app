@@ -4,6 +4,7 @@ import app.absplus.android.data.StreamingUsingCellularSetting.ALWAYS
 import app.absplus.android.data.StreamingUsingCellularSetting.ASK
 import app.absplus.android.data.StreamingUsingCellularSetting.NEVER
 import app.absplus.android.device.DeviceManager
+import app.absplus.android.media.SyncResult
 import app.absplus.android.player.QueueFixture.Companion.entry
 import app.absplus.android.player.QueueFixture.Companion.local
 import com.google.android.exoplayer2.Player
@@ -555,5 +556,127 @@ class QueueAdvanceTest {
     service.onPlayWhenReadyOff()
     f.answer(b)
     assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  // --- another app starts playing after the service paused the item that was left ---
+
+  @Test fun aSlowlyLoadedItemDoesNotTakeTheSoundFromAnotherApp() {
+    leaveA()
+    service.isMusicActive = { true }
+    f.idle(1)
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+    assertFalse("a later Play treats the timer as usual", service.isQueueAdvance)
+  }
+
+  @Test fun anItemThatWaitedForTheServerDoesNotTakeTheSoundFromAnotherApp() {
+    f.serverAway()
+    leaveA()
+    assertTrue(service.awaiting.isAwaiting)
+    service.isMusicActive = { true }
+    f.idle(30)
+    f.serverBack()
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun withNoOtherSoundTheNextItemPlaysAfterBothASlowLoadAndAWait() {
+    service.isMusicActive = { false }
+    leaveA()
+    f.idle(1)
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+
+    f.prepared.clear()
+    f.serverAway()
+    leaveA()
+    f.idle(30)
+    f.serverBack()
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun theSoundOfTheItemJustPausedDoesNotCountAsAnotherApp() {
+    leaveA()
+    var checks = 0
+    service.isMusicActive = { ++checks < 4 }
+    f.requests.last().second(b)
+    repeat(20) { f.idleMs(50); Thread.sleep(2) }
+    assertTrue(f.prepared.single().playWhenReady)
+    assertEquals(4, checks)
+  }
+
+  @Test fun playPressedWhileItLoadsTakesTheSoundBack() {
+    leaveA()
+    service.isMusicActive = { true }
+    f.idle(1)
+    f.play()
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun anItemThatEndedByItselfIsNotHeldBack() {
+    queueAB()
+    service.isMusicActive = { true }
+    f.advance()
+    f.idle(1)
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+  }
+
+  // --- Play and Pause during the last sync of the item that was left ---
+
+  /** Marks the playing a as finished; its last sync stays unanswered until the returned function is called. */
+  private fun leaveAWithSlowSync(playing: Boolean = true): () -> Unit {
+    val held = mutableListOf<(SyncResult?) -> Unit>()
+    queueAB()
+    f.playbackState = Player.STATE_READY
+    f.position = 100_000L
+    service.mediaProgressSyncer.syncRunner = { _, _, _, cb -> held += cb }
+    service.mediaProgressSyncer.start(service.currentPlaybackSession!!)
+    f.playing = playing
+    service.endCurrentItem {}
+    f.playing = false
+    f.settle()
+    f.playerCalls.clear()
+    f.events.clear()
+    assertEquals(1, held.size)
+    return { held.single()(null); f.settle() }
+  }
+
+  @Test fun playDuringTheLastSyncIsForTheNextItem() {
+    for (wasPlaying in listOf(true, false)) {
+      f.prepared.clear()
+      val synced = leaveAWithSlowSync(wasPlaying)
+      f.play()
+      assertTrue("the left item stays silent", f.playerCalls.isEmpty())
+      assertTrue(service.isPlayPending())
+      synced()
+      f.answer(b)
+      assertEquals("b", f.prepared.single().session.episodeId)
+      assertTrue("was playing: $wasPlaying", f.prepared.single().playWhenReady)
+    }
+  }
+
+  @Test fun pauseDuringTheLastSyncLeavesTheNextItemPaused() {
+    val synced = leaveAWithSlowSync()
+    f.play()
+    assertFalse(service.playPause())
+    assertEquals(listOf<Any?>(false), f.events.filter { it.first == "onPlayingUpdate" }.map { it.second })
+    synced()
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun playDuringTheLastSyncAlsoHoldsThroughAWaitForTheServer() {
+    f.serverAway()
+    val synced = leaveAWithSlowSync(playing = false)
+    f.play()
+    assertTrue(f.playerCalls.isEmpty())
+    synced()
+    assertTrue(service.awaiting.isAwaiting)
+    f.serverBack()
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
   }
 }
