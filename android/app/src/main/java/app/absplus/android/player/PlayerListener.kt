@@ -148,8 +148,7 @@ class PlayerListener(var playerNotificationService:PlayerNotificationService) : 
         DLog.d(tag, "STATE_ENDED | playlistQueueSize=${playerNotificationService.playlistQueue.size} | playlistQueueIndex=${playerNotificationService.playlistQueueIndex}")
         playerNotificationService.sendClientMetadata(PlayerState.ENDED)
 
-        playerNotificationService.handlePlaybackEnded()
-        playerNotificationService.advancePlaylistQueue()
+        onItemEnded()
       }
       if (playerNotificationService.currentPlayer.playbackState == Player.STATE_IDLE) {
         DLog.d(tag, "STATE_IDLE")
@@ -162,6 +161,27 @@ class PlayerListener(var playerNotificationService:PlayerNotificationService) : 
     }
     if (events.contains(Player.EVENT_PLAYLIST_METADATA_CHANGED)) {
       DLog.v(tag, "EVENT_PLAYLIST_METADATA_CHANGED ${playerNotificationService.getMediaPlayer()}")
+    }
+  }
+
+  private fun onItemEnded() {
+    val service = playerNotificationService
+    val sleepTimer = service.sleepTimerManager
+    val action = endOfItemAction(service.playlistQueue.size, service.playlistQueueIndex, sleepTimer.isAtItemEnd(), service.isAndroidAuto, service.currentPlaybackSession?.isPodcastEpisode == true)
+    DLog.d(tag, "End of item: $action")
+    when (action) {
+      EndOfItemAction.ADVANCE -> service.advancePlaylistQueue()
+      EndOfItemAction.ADVANCE_PAUSED -> {
+        sleepTimer.finishAtItemEnd()
+        service.advancePlaylistQueue(playWhenReady = false)
+      }
+      EndOfItemAction.STOP -> {
+        sleepTimer.finishAtItemEnd()
+        // Past the last entry this only clears the queue
+        service.advancePlaylistQueue()
+      }
+      EndOfItemAction.ANDROID_AUTO_NEXT -> service.handlePlaybackEnded()
+      EndOfItemAction.NONE -> {}
     }
   }
 

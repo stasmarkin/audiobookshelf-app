@@ -61,6 +61,7 @@ export default {
       onSleepTimerEndedListener: null,
       onSleepTimerSetListener: null,
       onMediaPlayerChangedListener: null,
+      onQueueAdvanceStoppedListener: null,
       sleepInterval: null,
       currentEndOfChapterTime: 0,
       serverLibraryItemId: null,
@@ -695,6 +696,12 @@ export default {
       console.log('Got local media progress update', localMediaProgress.progress, JSON.stringify(localMediaProgress))
       this.$store.commit('globals/updateLocalMediaProgress', localMediaProgress)
     },
+    // Native stayed on the ended item: the queue index went back, or the queue was dropped
+    async onQueueAdvanceStopped({ reason }) {
+      if (reason === 'cellular') this.$toast.error(this.$strings.ToastStreamingNotAllowedOnCellular)
+      this.$refs.audioPlayer?.showStopped()
+      await this.onPlaybackEnded()
+    },
     onMediaPlayerChanged(data) {
       this.$store.commit('setMediaPlayer', data.value)
     },
@@ -878,6 +885,7 @@ export default {
     this.onSleepTimerEndedListener = await AbsAudioPlayer.addListener('onSleepTimerEnded', this.onSleepTimerEnded)
     this.onSleepTimerSetListener = await AbsAudioPlayer.addListener('onSleepTimerSet', this.onSleepTimerSet)
     this.onMediaPlayerChangedListener = await AbsAudioPlayer.addListener('onMediaPlayerChanged', this.onMediaPlayerChanged)
+    this.onQueueAdvanceStoppedListener = await AbsAudioPlayer.addListener('onQueueAdvanceStopped', this.onQueueAdvanceStopped)
 
     this.playbackSpeed = this.$store.getters['user/getUserSetting']('playbackRate')
     console.log(`[AudioPlayerContainer] Init Playback Speed: ${this.playbackSpeed}`)
@@ -903,6 +911,7 @@ export default {
     this.onSleepTimerEndedListener?.remove()
     this.onSleepTimerSetListener?.remove()
     this.onMediaPlayerChangedListener?.remove()
+    this.onQueueAdvanceStoppedListener?.remove()
 
     this.$eventBus.$off('abs-ui-ready', this.onReady)
     this.$eventBus.$off('play-item', this.playLibraryItem)

@@ -850,6 +850,11 @@ export default {
       this.startPlayInterval()
       this.isPlaying = true
     },
+    // Play was shown as started, but native did not start anything
+    showStopped() {
+      this.stopPlayInterval()
+      this.isPlaying = false
+    },
     pause() {
       AbsAudioPlayer.pausePlayer()
       this.stopPlayInterval()

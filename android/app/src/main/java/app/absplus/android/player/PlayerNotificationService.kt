@@ -101,6 +101,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     fun onSleepTimerSet(sleepTimeRemaining: Int, isAutoSleepTimer: Boolean)
     fun onLocalMediaProgressUpdate(localMediaProgress: LocalMediaProgress)
     fun onPlaybackFailed(errorMessage: String)
+    fun onQueueAdvanceStopped(reason: String)
     fun onMediaPlayerChanged(mediaPlayer: String)
     fun onProgressSyncFailing()
     fun onProgressSyncSuccess()
@@ -146,7 +147,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   private val metadataScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
   private var metadataArtJob: Job? = null
 
-  private var isAndroidAuto = false
+  internal var isAndroidAuto = false
+    private set
 
   // Playlist queue for native background advancement (bypasses WebView/JS layer)
   data class PlaylistQueueItem(val libraryItemId: String, val episodeId: String?)
@@ -154,6 +156,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   @Volatile var playlistQueue: List<PlaylistQueueItem> = emptyList()
     set(value) {
       field = value
+      if (value.isEmpty()) cancelQueueAdvance()
       PlaybackRestoreStore.saveQueue(this, field, playlistQueueIndex)
     }
   var playlistQueueIndex: Int = -1
@@ -161,6 +164,23 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       field = value
       PlaybackRestoreStore.saveQueue(this, playlistQueue, field)
     }
+
+  // A move to the next queued item, including the server retries. A response applies only to the latest attempt.
+  private var advanceAttempt = 0
+  private var isAdvancing = false
+  private var advanceOrigin: PlaylistQueueItem? = null
+  private var isPreparingQueuedItem = false
+  /** The item being prepared follows the previous one by itself, so a running sleep timer carries on. */
+  var isQueueAdvance = false
+    private set
+
+  // Replaced by tests: the server request and the player preparation of a queue advance
+  internal var requestQueueSession: (PlaylistQueueItem, (PlaybackSession?) -> Unit) -> Unit = { item, done ->
+    apiHandler.playLibraryItem(item.libraryItemId, item.episodeId ?: "", getPlayItemRequestPayload(false), done)
+  }
+  internal var prepareQueuedSession: (PlaybackSession, Boolean, Float) -> Unit = { session, playWhenReady, playbackRate ->
+    preparePlayer(session, playWhenReady, playbackRate)
+  }
 
   // Session restoration (widget/headset/system Play when no media is prepared)
   private var isRestoringPlayback = false
@@ -622,6 +642,10 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
           playbackRate: Float?
   ) {
     mediaSessionConnector.setCustomErrorMessage(null)
+    if (!isPreparingQueuedItem) {
+      cancelQueueAdvance()
+      isQueueAdvance = false
+    }
     // Native playback entry points (for example Android Auto) can bypass the JS queue setup.
     val queuedItem = playlistQueue.getOrNull(playlistQueueIndex)
     val sessionItemId = playbackSession.localLibraryItem?.id ?: playbackSession.libraryItemId
@@ -889,12 +913,22 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     }
   }
 
-  fun advancePlaylistQueue() {
+  fun advancePlaylistQueue(playWhenReady: Boolean = true) {
     DLog.d(tag, "advancePlaylistQueue: called with queueSize=${playlistQueue.size}, currentIndex=$playlistQueueIndex")
+    if (isAdvancing) {
+      DLog.d(tag, "advancePlaylistQueue: already advancing")
+      return
+    }
     if (playlistQueue.isEmpty()) {
       DLog.d(tag, "advancePlaylistQueue: queue is empty, nothing to do")
       return
     }
+    isAdvancing = true
+    advanceOrigin = playlistQueue.getOrNull(playlistQueueIndex)
+    advanceToNext(++advanceAttempt, playWhenReady)
+  }
+
+  private fun advanceToNext(attempt: Int, playWhenReady: Boolean) {
     val nextIndex = playlistQueueIndex + 1
     if (nextIndex >= playlistQueue.size) {
       DLog.d(tag, "advancePlaylistQueue: end of queue (nextIndex=$nextIndex >= size=${playlistQueue.size})")
@@ -902,8 +936,13 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       playlistQueueIndex = -1
       return
     }
-    playlistQueueIndex = nextIndex
     val nextItem = playlistQueue[nextIndex]
+    // Checked before the index moves, so that Play can retry from the item that ended
+    if (!nextItem.libraryItemId.startsWith("local") && !mayStreamNext(isOnCellular(), deviceSettings.streamingUsingCellular, currentPlaybackSession?.isLocal == false)) {
+      stopQueueAdvance("cellular")
+      return
+    }
+    playlistQueueIndex = nextIndex
     DLog.d(tag, "advancePlaylistQueue: advancing to index $nextIndex, libraryItemId=${nextItem.libraryItemId}, episodeId=${nextItem.episodeId}")
     val playbackRate = initialPlaybackRate ?: 1f
 
@@ -926,25 +965,14 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
         availability == LocalAvailability.OK
       }
       if (localItem == null) {
-        when {
-          availability == null -> {
-            DLog.e(tag, "advancePlaylistQueue: Local library item not found ${nextItem.libraryItemId}")
-            playlistQueue = emptyList()
-            playlistQueueIndex = -1
-          }
-          availability == LocalAvailability.STORAGE_UNAVAILABLE -> {
-            DLog.e(tag, "advancePlaylistQueue: SD card not available for ${nextItem.libraryItemId}")
-            playlistQueue = emptyList()
-            playlistQueueIndex = -1
-          }
-          wantsEpisode && episode == null -> {
-            DLog.e(tag, "advancePlaylistQueue: Local podcast episode not found ${nextItem.episodeId}")
-          }
-          else -> {
-            DLog.e(tag, "advancePlaylistQueue: Downloaded audiobook has no playable files")
-            playlistQueue = emptyList()
-            playlistQueueIndex = -1
-          }
+        if (availability != LocalAvailability.STORAGE_UNAVAILABLE && wantsEpisode && (availability == null || episode == null)) {
+          AbsLogger.info("PlayerNotificationService", "Queue advance skipped a removed download (${nextItem.libraryItemId} ${nextItem.episodeId})")
+          advanceToNext(attempt, playWhenReady)
+        } else {
+          DLog.e(tag, "advancePlaylistQueue: Local item cannot play ${nextItem.libraryItemId} ($availability)")
+          playlistQueue = emptyList()
+          playlistQueueIndex = -1
+          stopQueueAdvance("missing")
         }
         if (wakeLock.isHeld) wakeLock.release()
         return
@@ -953,8 +981,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       DLog.d(tag, "advancePlaylistQueue: local session ready")
 
       fun startLocalPlayback() {
-        PlayerListener.lazyIsPlaying = false
-        preparePlayer(playbackSession, true, playbackRate)
+        if (isCurrentAdvance(attempt, nextItem)) prepareQueued(playbackSession, playWhenReady, playbackRate)
+        else dropAdvance(attempt)
         if (wakeLock.isHeld) wakeLock.release()
       }
 
@@ -990,40 +1018,90 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       }
 
       // Immediately request next item from server without waiting for sync to complete
-      advancePlaylistQueueServerItem(nextItem, playbackRate, wakeLock, wifiLock, 0)
+      advancePlaylistQueueServerItem(attempt, nextItem, playWhenReady, playbackRate, wakeLock, wifiLock, 0)
     }
   }
 
-  private fun advancePlaylistQueueServerItem(nextItem: PlaylistQueueItem, playbackRate: Float, wakeLock: PowerManager.WakeLock, wifiLock: WifiManager.WifiLock, retryCount: Int) {
-    if (playlistQueue.getOrNull(playlistQueueIndex) !== nextItem) {
+  private fun advancePlaylistQueueServerItem(attempt: Int, nextItem: PlaylistQueueItem, playWhenReady: Boolean, playbackRate: Float, wakeLock: PowerManager.WakeLock, wifiLock: WifiManager.WifiLock, retryCount: Int) {
+    fun releaseLocks() {
       if (wifiLock.isHeld) wifiLock.release()
       if (wakeLock.isHeld) wakeLock.release()
+    }
+    if (!isCurrentAdvance(attempt, nextItem)) {
+      dropAdvance(attempt)
+      releaseLocks()
       return
     }
     DLog.d(tag, "advancePlaylistQueueServerItem: libraryItemId=${nextItem.libraryItemId}, episodeId=${nextItem.episodeId}, retry=$retryCount")
-    val playItemRequestPayload = getPlayItemRequestPayload(false)
-    apiHandler.playLibraryItem(nextItem.libraryItemId, nextItem.episodeId ?: "", playItemRequestPayload) { session ->
-      if (session == null && retryCount < 3) {
-        val delay = (retryCount + 1) * 2000L
-        DLog.w(tag, "advancePlaylistQueue: Server play request failed for ${nextItem.libraryItemId}, retrying in ${delay}ms (attempt ${retryCount + 1}/3)")
-        Handler(Looper.getMainLooper()).postDelayed({
-          advancePlaylistQueueServerItem(nextItem, playbackRate, wakeLock, wifiLock, retryCount + 1)
-        }, delay)
-      } else if (session != null) {
-        DLog.d(tag, "advancePlaylistQueue: Got server session, calling preparePlayer for ${nextItem.libraryItemId}")
-        PlayerListener.lazyIsPlaying = false
-        Handler(Looper.getMainLooper()).post {
-          if (playlistQueue.getOrNull(playlistQueueIndex) === nextItem) preparePlayer(session, true, playbackRate)
-          DLog.d(tag, "advancePlaylistQueue: preparePlayer called successfully")
+    requestQueueSession(nextItem) { session ->
+      mainHandler.post {
+        if (!isCurrentAdvance(attempt, nextItem)) {
+          dropAdvance(attempt)
+          releaseLocks()
+        } else if (session != null) {
+          DLog.d(tag, "advancePlaylistQueue: Got server session, calling preparePlayer for ${nextItem.libraryItemId}")
+          prepareQueued(session, playWhenReady, playbackRate)
+          releaseLocks()
+        } else if (retryCount < 3) {
+          val delay = (retryCount + 1) * 2000L
+          DLog.w(tag, "advancePlaylistQueue: Server play request failed for ${nextItem.libraryItemId}, retrying in ${delay}ms (attempt ${retryCount + 1}/3)")
+          mainHandler.postDelayed({
+            advancePlaylistQueueServerItem(attempt, nextItem, playWhenReady, playbackRate, wakeLock, wifiLock, retryCount + 1)
+          }, delay)
+        } else {
+          DLog.e(tag, "advancePlaylistQueue: Server play request failed for ${nextItem.libraryItemId} after ${retryCount + 1} attempts, giving up")
+          releaseLocks()
+          stopQueueAdvance("server")
         }
-        if (wifiLock.isHeld) wifiLock.release()
-        if (wakeLock.isHeld) wakeLock.release()
-      } else {
-        DLog.e(tag, "advancePlaylistQueue: Server play request failed for ${nextItem.libraryItemId} after ${retryCount + 1} attempts, giving up")
-        if (wifiLock.isHeld) wifiLock.release()
-        if (wakeLock.isHeld) wakeLock.release()
       }
     }
+  }
+
+  private fun prepareQueued(session: PlaybackSession, playWhenReady: Boolean, playbackRate: Float) {
+    isAdvancing = false
+    // A paused item starts later by an ordinary Play, which treats the timer as usual
+    isQueueAdvance = playWhenReady
+    PlayerListener.lazyIsPlaying = false
+    isPreparingQueuedItem = true
+    try {
+      prepareQueuedSession(session, playWhenReady, playbackRate)
+    } finally {
+      isPreparingQueuedItem = false
+    }
+  }
+
+  // By ids, not by reference: an Up Next edit rebuilds every entry
+  private fun isCurrentAdvance(attempt: Int, item: PlaylistQueueItem) = attempt == advanceAttempt && playlistQueue.getOrNull(playlistQueueIndex) == item
+
+  private fun dropAdvance(attempt: Int) {
+    if (attempt == advanceAttempt) isAdvancing = false
+  }
+
+  private fun cancelQueueAdvance() {
+    advanceAttempt++
+    isAdvancing = false
+  }
+
+  private fun restoreAdvanceOrigin() {
+    val origin = advanceOrigin ?: return
+    val index = playlistQueue.take(playlistQueueIndex + 1).lastIndexOf(origin)
+    if (index >= 0) playlistQueueIndex = index
+  }
+
+  private fun stopQueueAdvance(reason: String) {
+    restoreAdvanceOrigin()
+    isAdvancing = false
+    AbsLogger.info("PlayerNotificationService", "Queue advance stopped: $reason")
+    clientEventEmitter?.onQueueAdvanceStopped(reason)
+  }
+
+  fun hasQueuedNext() = playlistQueueIndex >= 0 && playlistQueueIndex + 1 < playlistQueue.size
+
+  fun consumeQueueAdvance(): Boolean = isQueueAdvance.also { isQueueAdvance = false }
+
+  private fun isOnCellular(): Boolean {
+    val connectivityManager = getSystemService(ConnectivityManager::class.java) ?: return false
+    return connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
   }
 
   fun startNewPlaybackSession() {
@@ -1327,7 +1405,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     return false
   }
 
-  fun play() {
+  fun play(restartIfEnded: Boolean = false) {
     if (currentPlaybackSession == null) {
       // Widget/headset/notification/system Play reached a service with nothing prepared
       // (service or process was recreated). Rebuild the last session instead of no-op'ing.
@@ -1340,6 +1418,23 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     if (currentPlayer.isPlaying) {
       DLog.d(tag, "Already playing")
       return
+    }
+    if (currentPlayer.playbackState == Player.STATE_ENDED) {
+      if (restartIfEnded) {
+        // Choosing the ended episode again replays it, whatever is queued after it
+        if (isAdvancing) restoreAdvanceOrigin()
+        cancelQueueAdvance()
+        seekPlayer(0L)
+      } else if (isAdvancing) {
+        DLog.d(tag, "Play received while the next item is being prepared")
+        return
+      } else if (hasQueuedNext()) {
+        // The queue stopped here (cellular data, server, sleep timer): Play moves on
+        advancePlaylistQueue()
+        return
+      } else if (currentPlaybackSession?.isPodcastEpisode == true) {
+        seekPlayer(0L)
+      }
     }
     currentPlayer.volume = 1F
     currentPlayer.play()
@@ -1476,7 +1571,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       false
     } else {
       play()
-      true
+      // Not if the queue stayed where it stopped: the player would otherwise show as playing
+      currentPlayer.playbackState != Player.STATE_ENDED || isAdvancing || !hasQueuedNext()
     }
   }
 
@@ -1532,6 +1628,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   /** Notification FF/RW must use current settings, rather than the increments captured at player creation. */
   internal fun notificationControls(player: Player): Player = object : ForwardingPlayer(player) {
+    override fun play() = this@PlayerNotificationService.play()
+    // The notification rewinds an ended item before Play, which would replay it instead of moving on
+    override fun seekToDefaultPosition() {
+      if (playbackState != Player.STATE_ENDED || !(isAdvancing || hasQueuedNext())) super.seekToDefaultPosition()
+    }
     override fun seekForward() = jumpForward()
     override fun seekBack() = jumpBackward()
     override fun getSeekForwardIncrement(): Long = deviceSettings.jumpForwardTimeMs

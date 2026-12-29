@@ -91,7 +91,7 @@ function ui({ platform = 'android', autoplay, loader = async () => serverPodcast
     $strings: {},
     $getString: (key) => key,
     $eventBus: { $emit: () => {} },
-    $refs: { audioPlayer: { currentPlaybackRate: 1, play: (options) => calls.play.push(plain(options)), setPlaybackSpeed: () => {} } },
+    $refs: { audioPlayer: { currentPlaybackRate: 1, play: (options) => calls.play.push(plain(options)), setPlaybackSpeed: () => {}, showStopped: () => {} } },
     $nativeHttp: { get: async () => (calls.loads++, loader()) },
     $db: { getLocalLibraryItem: async () => local, getLocalLibraryItemByLId: async () => local }
   }
@@ -309,6 +309,18 @@ test('a cast queue keeps server ids and still drops what was heard of the downlo
   app.state.globals.localMediaProgress = [{ localEpisodeId: 'local_C', isFinished: true }]
   await app.ctx.pruneAutoQueue()
   assert.equal(app.nativeIds(), 'A B D')
+})
+
+test('Play on the ended episode after native stopped moving on keeps the queued entry', async () => {
+  const app = ui()
+  await app.play(playA({ queueSource: pageSource() }))
+  await app.ctx.playNextSingleItem(manual('X'))
+  // Native tried X, gave up and went back to the ended episode
+  app.ctx.$store.commit('setPlaybackQueue', { ...app.state.playbackQueue, currentIndex: 1 })
+  app.native.currentIndex = 0
+  await app.ctx.onQueueAdvanceStopped({ reason: 'server' })
+  await app.play(playA({ queueSource: pageSource() }))
+  assert.equal(app.shown(), 'A X B* C* D*')
 })
 
 test('Play on the current episode of a playlist, outside the playlist, drops the playlist', async () => {
