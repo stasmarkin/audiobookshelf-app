@@ -131,6 +131,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     fun onSleepTimerSet(sleepTimeRemaining: Int, isAutoSleepTimer: Boolean)
     fun onLocalMediaProgressUpdate(localMediaProgress: LocalMediaProgress)
     fun onPlaybackFailed(errorMessage: String)
+    fun onQueueAdvanceStopped(reason: String)
     fun onMediaPlayerChanged(mediaPlayer: String)
     fun onProgressSyncFailing()
     fun onProgressSyncSuccess()
@@ -199,7 +200,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   private val startGate = StartGate()
   private val pauseOrigin = PauseOrigin()
 
-  private var isAndroidAuto = false
+  internal var isAndroidAuto = false
+    private set
 
   // Playlist queue for native background advancement (bypasses WebView/JS layer)
   data class PlaylistQueueItem(
@@ -214,6 +216,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   @Volatile var playlistQueue: List<PlaylistQueueItem> = emptyList()
     set(value) {
       field = value
+      if (value.isEmpty()) cancelQueueAdvance()
       PlaybackRestoreStore.saveQueue(this, field, playlistQueueIndex)
     }
   var playlistQueueIndex: Int = -1
@@ -221,6 +224,29 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       field = value
       PlaybackRestoreStore.saveQueue(this, playlistQueue, field)
     }
+
+  // A move to the next queued item, including the server retries. A response applies only to the latest attempt.
+  private var advanceAttempt = 0
+  private var isAdvancing = false
+  private var advanceOrigin: PlaylistQueueItem? = null
+  // Play or Pause pressed while the next item is still loading; the last one wins
+  private var playRequestDuringAdvance: Boolean? = null
+  private var isPreparingQueuedItem = false
+  /** The item being prepared follows the previous one by itself, so a running sleep timer carries on. */
+  var isQueueAdvance = false
+    private set
+
+  // Replaced by tests: the server request and the player preparation of a queue advance
+  internal var requestQueueSession: (PlaylistQueueItem, (PlaybackSession?) -> Unit) -> Unit = { item, done ->
+    apiHandler.playLibraryItem(item.libraryItemId, item.episodeId ?: "", getPlayItemRequestPayload(false), done)
+  }
+  internal var isQueueServerReady: () -> Boolean = { isServerReady }
+  internal var closeUnusedSession: (String) -> Unit = { sessionId ->
+    apiHandler.closePlaybackSession(sessionId, DeviceManager.serverConnectionConfig) {}
+  }
+  internal var prepareQueuedSession: (PlaybackSession, Boolean, Float) -> Unit = { session, playWhenReady, playbackRate ->
+    preparePlayer(session, playWhenReady, playbackRate)
+  }
 
   // Session restoration (widget/headset/system Play when no media is prepared)
   private var isRestoringPlayback = false
@@ -700,6 +726,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       override fun onReceive(context: Context?, intent: Intent?) {
         if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
           DLog.d(tag, "ACTION_AUDIO_BECOMING_NOISY received — ensuring player is paused")
+          // The next item may still be loading: it must not start on the speaker
+          pauseAdvance()
           onPauseRequested()
           try {
             if (mPlayer.playWhenReady) {
@@ -743,6 +771,10 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       awaiting.cancel(CancelReason.OTHER_ITEM_STARTED)
     }
     mediaSessionConnector.setCustomErrorMessage(null)
+    if (!isPreparingQueuedItem) {
+      cancelQueueAdvance()
+      isQueueAdvance = false
+    }
     // Native playback entry points (for example Android Auto) can bypass the JS queue setup.
     val queuedItem = playlistQueue.getOrNull(playlistQueueIndex)
     if (queuedItem != null && !queuedItem.matches(playbackSession)) {
@@ -1785,11 +1817,22 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   /** [onFailed] runs when there is no next item to move on to, or it could not be loaded. */
   fun advancePlaylistQueue(playWhenReady: Boolean = true, onFailed: (() -> Unit)? = null) {
     DLog.d(tag, "advancePlaylistQueue: called with queueSize=${playlistQueue.size}, currentIndex=$playlistQueueIndex")
+    if (isAdvancing) {
+      DLog.d(tag, "advancePlaylistQueue: already advancing")
+      return
+    }
     if (playlistQueue.isEmpty()) {
       DLog.d(tag, "advancePlaylistQueue: queue is empty, nothing to do")
       onFailed?.invoke()
       return
     }
+    isAdvancing = true
+    playRequestDuringAdvance = null
+    advanceOrigin = playlistQueue.getOrNull(playlistQueueIndex)
+    advanceToNext(++advanceAttempt, playWhenReady, onFailed)
+  }
+
+  private fun advanceToNext(attempt: Int, playWhenReady: Boolean, onFailed: (() -> Unit)?) {
     val nextIndex = playlistQueueIndex + 1
     if (nextIndex >= playlistQueue.size) {
       DLog.d(tag, "advancePlaylistQueue: end of queue (nextIndex=$nextIndex >= size=${playlistQueue.size})")
@@ -1798,81 +1841,50 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       onFailed?.invoke()
       return
     }
-    playlistQueueIndex = nextIndex
     val nextItem = playlistQueue[nextIndex]
+    playlistQueueIndex = nextIndex
     DLog.d(tag, "advancePlaylistQueue: advancing to index $nextIndex, libraryItemId=${nextItem.libraryItemId}, episodeId=${nextItem.episodeId}")
-    startQueueItem(nextItem, playWhenReady, onFailed)
+    startQueueItem(nextItem, playWhenReady, attempt, onFailed)
+  }
+
+  /**
+   * One start of a queue item. [attempt]: the queue advance it belongs to, null for a wait that ended. [locks] keep the
+   * device awake for it and are released when it ends either way.
+   */
+  private class QueueStart(val item: PlaylistQueueItem, val ticket: StartGate.Ticket, val attempt: Int?, val playbackRate: Float,
+                           val onFailed: (() -> Unit)?) {
+    val locks = mutableListOf<() -> Unit>()
+    fun releaseLocks() {
+      locks.forEach { it() }
+      locks.clear()
+    }
   }
 
   /** [onFailed]: as for [advancePlaylistQueue]; not called when the queue waits on the server for the item. */
-  private fun startQueueItem(nextItem: PlaylistQueueItem, playWhenReady: Boolean, onFailed: (() -> Unit)? = null): StartGate.Ticket {
+  private fun startQueueItem(nextItem: PlaylistQueueItem, playWhenReady: Boolean, attempt: Int? = null, onFailed: (() -> Unit)? = null): StartGate.Ticket {
     val playbackRate = initialPlaybackRate ?: 1f
+    val ticket = startGate.begin(playWhenReady)
+    val start = QueueStart(nextItem, ticket, attempt, playbackRate, onFailed)
 
     // Acquire a temporary WakeLock to keep the CPU alive during playlist advancement
     val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
     val wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "audiobookshelf:playlistAdvance")
     wakeLock.acquire(60_000L) // 60 second timeout
-    val ticket = startGate.begin(playWhenReady)
+    start.locks.add { if (wakeLock.isHeld) wakeLock.release() }
 
     startScope.launch {
       val plan = planFor(StartRequest.forQueueItem(nextItem, playWhenReady, playbackRate))
-      // A newer start, Close or a server switch came first: leave everything to it
-      if (startGate.admit(ticket) == null) {
-        dropResumingDisplay(ticket)
-        if (wakeLock.isHeld) wakeLock.release()
-        return@launch
-      }
+      if (!isCurrent(start)) return@launch leaveQueueStart(start)
       when (plan) {
-        is PlaybackSource.NotFound, is PlaybackSource.LocalBroken, is PlaybackSource.StorageUnavailable -> {
-          // Downloads can be removed after queue setup. Never fall back to streaming.
-          DLog.e(tag, "advancePlaylistQueue: ${nextItem.libraryItemId} has no playable download ($plan)")
-          if (playlistQueue.getOrNull(playlistQueueIndex) === nextItem) {
-            playlistQueue = emptyList()
-            playlistQueueIndex = -1
-          }
-          dropResumingDisplay(ticket)
-          dropWaitNotice()
-          if (wakeLock.isHeld) wakeLock.release()
-          onFailed?.invoke()
-        }
+        is PlaybackSource.NotFound, is PlaybackSource.LocalBroken, is PlaybackSource.StorageUnavailable -> onNoDownload(start, plan)
         is PlaybackSource.Local -> {
           val startTime = localStartTime(plan.item, plan.episode, nextItem.libraryItemId)
-          if (startGate.admit(ticket) == null) {
-            dropResumingDisplay(ticket)
-            if (wakeLock.isHeld) wakeLock.release()
-            return@launch
-          }
+          if (!isCurrent(start)) return@launch leaveQueueStart(start)
           val pinned = pinLocal(plan, ticket)
-          if (startGate.admit(ticket) == null) {
-            releaseStalePin(ticket)
-            dropResumingDisplay(ticket)
-            if (wakeLock.isHeld) wakeLock.release()
-            return@launch
-          }
-          if (pinned !is PlaybackSource.Local) {
-            DLog.e(tag, "advancePlaylistQueue: ${nextItem.libraryItemId} has no playable download ($pinned)")
-            if (playlistQueue.getOrNull(playlistQueueIndex) === nextItem) {
-              playlistQueue = emptyList()
-              playlistQueueIndex = -1
-            }
-            dropResumingDisplay(ticket)
-            dropWaitNotice()
-            if (wakeLock.isHeld) wakeLock.release()
-            onFailed?.invoke()
-            return@launch
-          }
+          if (!isCurrent(start)) return@launch leaveQueueStart(start)
+          if (pinned !is PlaybackSource.Local) return@launch onNoDownload(start, pinned)
           val playbackSession = pinned.item.getPlaybackSession(pinned.episode, getDeviceInfo(), startTime)
           DLog.d(tag, "advancePlaylistQueue: local session ready for ${pinned.item.id}")
-
-          fun startLocalPlayback() {
-            if (playlistQueue.getOrNull(playlistQueueIndex) === nextItem) {
-              prepareQueued(ticket, playbackSession, playbackRate)
-            } else {
-              releaseStalePin(ticket)
-              dropResumingDisplay(ticket)
-            }
-            if (wakeLock.isHeld) wakeLock.release()
-          }
 
           // No progress anywhere on the device: this item may still have progress recorded on the server only (e.g.
           // listened to elsewhere before downloading)
@@ -1885,24 +1897,22 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
                 DLog.d(tag, "advancePlaylistQueue: found server progress, resuming from ${mediaProgress.currentTime}")
                 playbackSession.currentTime = mediaProgress.currentTime
               }
-              mainHandler.post { startLocalPlayback() }
+              mainHandler.post { prepareQueued(start, playbackSession) }
             }
           } else {
-            startLocalPlayback()
+            prepareQueued(start, playbackSession)
           }
         }
         is PlaybackSource.Stream -> {
-          if (!isServerReady) {
-            blockQueueFor(ticket, nextItem)
-            if (wakeLock.isHeld) wakeLock.release()
-            return@launch
-          }
+          if (!isQueueServerReady()) return@launch blockQueueFor(start)
+          if (!mayStream(start)) return@launch failQueueStart(start, "cellular")
           DLog.d(tag, "advancePlaylistQueue: requesting server item ${plan.libraryItemId}")
           // Acquire WiFi lock for server items to keep network alive during API call
           val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
           @Suppress("DEPRECATION")
           val wifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "audiobookshelf:playlistAdvance")
           wifiLock.acquire()
+          start.locks.add { if (wifiLock.isHeld) wifiLock.release() }
 
           // Stop progress syncer fire-and-forget (don't block on callback)
           mediaProgressSyncer.stop {
@@ -1910,30 +1920,135 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
           }
 
           // Immediately request next item from server without waiting for sync to complete
-          advancePlaylistQueueServerItem(nextItem, plan, ticket, playbackRate, wakeLock, wifiLock, 0, onFailed)
+          requestQueued(start, plan, 0)
         }
       }
     }
     return ticket
   }
 
-  private fun prepareQueued(ticket: StartGate.Ticket, session: PlaybackSession, playbackRate: Float) {
-    val playWhenReady = startGate.admit(ticket)
-    if (playWhenReady == null) {
-      DLog.i(tag, "advancePlaylistQueue: replaced by another start - not preparing")
-      releaseStalePin(ticket)
-      dropResumingDisplay(ticket)
-      return
+  private fun requestQueued(start: QueueStart, plan: PlaybackSource.Stream, retryCount: Int) {
+    if (!isCurrent(start)) return leaveQueueStart(start)
+    if (retryCount > 0 && !isQueueServerReady()) return blockQueueFor(start)
+    // Checked for every request: the network may have changed while waiting to retry
+    if (!mayStream(start)) return failQueueStart(start, "cellular")
+    DLog.d(tag, "advancePlaylistQueue: play request libraryItemId=${plan.libraryItemId}, episodeId=${plan.episodeId}, retry=$retryCount")
+    requestQueueSession(start.item.copy(libraryItemId = plan.libraryItemId, episodeId = plan.episodeId)) { session ->
+      mainHandler.post {
+        when {
+          !isCurrent(start) -> {
+            closeUnused(session)
+            leaveQueueStart(start)
+          }
+          session != null && !mayStream(start) -> {
+            closeUnused(session)
+            failQueueStart(start, "cellular")
+          }
+          session != null -> startScope.launch {
+            applyStreamStart(session, null)
+            if (!isCurrent(start)) closeUnused(session)
+            prepareQueued(start, session)
+          }
+          retryCount < 3 -> {
+            val delay = (retryCount + 1) * 2000L
+            DLog.w(tag, "advancePlaylistQueue: Server play request failed for ${plan.libraryItemId}, retrying in ${delay}ms (attempt ${retryCount + 1}/3)")
+            mainHandler.postDelayed({ requestQueued(start, plan, retryCount + 1) }, delay)
+          }
+          !isQueueServerReady() -> blockQueueFor(start)
+          else -> {
+            // The server answered with an error: nothing to wait for
+            DLog.e(tag, "advancePlaylistQueue: Server play request failed for ${plan.libraryItemId} after ${retryCount + 1} attempts, giving up")
+            failQueueStart(start, "server")
+          }
+        }
+      }
     }
-    sessionExpectedTracks = session.id to playlistQueue.getOrNull(playlistQueueIndex)?.expectedTracks
-    PlayerListener.lazyIsPlaying = false
-    preparePlayer(session, playWhenReady, playbackRate)
   }
 
-  // Waits on the queue item, unless another start or Close replaced this one meanwhile
-  private fun blockQueueFor(ticket: StartGate.Ticket, item: PlaylistQueueItem) {
-    val playWhenReady = startGate.admit(ticket) ?: return dropResumingDisplay(ticket)
-    blockQueue(item, playWhenReady)
+  private fun closeUnused(session: PlaybackSession?) {
+    if (session != null && session.id != currentPlaybackSession?.id) closeUnusedSession(session.id)
+  }
+
+  // By ids, not by reference: an Up Next edit rebuilds every entry
+  private fun isCurrent(start: QueueStart) = startGate.admit(start.ticket) != null &&
+          (start.attempt == null || start.attempt == advanceAttempt) && playlistQueue.getOrNull(playlistQueueIndex) == start.item
+
+  // A wait that ended was already allowed to stream (StreamPermission)
+  private fun mayStream(start: QueueStart) = start.attempt == null || mayStreamQueued()
+
+  /** Something came before this start was ready: another start, Close, a server switch, a seek or a queue edit. */
+  private fun leaveQueueStart(start: QueueStart) {
+    releaseStalePin(start.ticket)
+    dropResumingDisplay(start.ticket)
+    if (start.attempt == advanceAttempt && isAdvancing) {
+      if (startGate.admit(start.ticket) == null) {
+        // Whatever replaced it owns the player now
+        restoreAdvanceOrigin()
+        cancelQueueAdvance()
+      } else {
+        // The target left the queue while loading
+        stopQueueAdvance("missing")
+      }
+    }
+    start.releaseLocks()
+  }
+
+  /** The item cannot start: the queue goes back to the item that ended, so that Play can try again. */
+  private fun failQueueStart(start: QueueStart, reason: String) {
+    dropResumingDisplay(start.ticket)
+    dropWaitNotice()
+    if (start.attempt != null) stopQueueAdvance(reason)
+    start.releaseLocks()
+    start.onFailed?.invoke()
+  }
+
+  // Downloads can be removed after queue setup. Never fall back to streaming.
+  private fun onNoDownload(start: QueueStart, source: PlaybackSource) {
+    if (start.attempt != null && !start.item.episodeId.isNullOrEmpty() && source is PlaybackSource.NotFound) {
+      AbsLogger.info("PlayerNotificationService", "Queue advance skipped a removed download (${start.item.libraryItemId} ${start.item.episodeId})")
+      releaseStalePin(start.ticket)
+      start.releaseLocks()
+      advanceToNext(start.attempt, startGate.admit(start.ticket) ?: start.ticket.playWhenReady, start.onFailed)
+      return
+    }
+    DLog.e(tag, "advancePlaylistQueue: ${start.item.libraryItemId} has no playable download ($source)")
+    playlistQueue = emptyList()
+    playlistQueueIndex = -1
+    failQueueStart(start, "missing")
+  }
+
+  private fun prepareQueued(start: QueueStart, session: PlaybackSession) {
+    if (!isCurrent(start)) {
+      DLog.i(tag, "advancePlaylistQueue: replaced or removed - not preparing")
+      return leaveQueueStart(start)
+    }
+    val startPlaying = queueStartIntent(start)
+    isAdvancing = false
+    // A paused item starts later by an ordinary Play, which treats the timer as usual
+    isQueueAdvance = start.attempt != null && start.ticket.playWhenReady && startPlaying
+    sessionExpectedTracks = session.id to start.item.expectedTracks
+    PlayerListener.lazyIsPlaying = false
+    isPreparingQueuedItem = true
+    try {
+      prepareQueuedSession(session, startPlaying, start.playbackRate)
+    } finally {
+      isPreparingQueuedItem = false
+      start.releaseLocks()
+    }
+  }
+
+  // The last Play or Pause pressed while the item loads wins
+  private fun queueStartIntent(start: QueueStart): Boolean =
+          (if (start.attempt != null) playRequestDuringAdvance else null) ?: startGate.admit(start.ticket) ?: false
+
+  // The queue waits on the item instead of moving back: from here on Play and Pause belong to the wait
+  private fun blockQueueFor(start: QueueStart) {
+    if (!isCurrent(start)) return leaveQueueStart(start)
+    if (ActiveServer.current() == null) return failQueueStart(start, "server")
+    val playWhenReady = queueStartIntent(start)
+    isAdvancing = false
+    blockQueue(start.item, playWhenReady)
+    start.releaseLocks()
   }
 
   /**
@@ -1969,50 +2084,35 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     mainHandler.post { pauseOrigin.settle() }
   }
 
-  private fun advancePlaylistQueueServerItem(nextItem: PlaylistQueueItem, plan: PlaybackSource.Stream, ticket: StartGate.Ticket, playbackRate: Float, wakeLock: PowerManager.WakeLock, wifiLock: WifiManager.WifiLock, retryCount: Int, onFailed: (() -> Unit)? = null) {
-    if (playlistQueue.getOrNull(playlistQueueIndex) !== nextItem || startGate.admit(ticket) == null) {
-      dropResumingDisplay(ticket)
-      if (wifiLock.isHeld) wifiLock.release()
-      if (wakeLock.isHeld) wakeLock.release()
-      return
-    }
-    if (retryCount > 0 && !isServerReady) {
-      blockQueueFor(ticket, nextItem)
-      if (wifiLock.isHeld) wifiLock.release()
-      if (wakeLock.isHeld) wakeLock.release()
-      return
-    }
-    DLog.d(tag, "advancePlaylistQueueServerItem: libraryItemId=${plan.libraryItemId}, episodeId=${plan.episodeId}, retry=$retryCount")
-    val playItemRequestPayload = getPlayItemRequestPayload(false)
-    apiHandler.playLibraryItem(plan.libraryItemId, plan.episodeId ?: "", playItemRequestPayload) { session ->
-      if (session == null && retryCount < 3) {
-        val delay = (retryCount + 1) * 2000L
-        DLog.w(tag, "advancePlaylistQueue: Server play request failed for ${plan.libraryItemId}, retrying in ${delay}ms (attempt ${retryCount + 1}/3)")
-        mainHandler.postDelayed({
-          advancePlaylistQueueServerItem(nextItem, plan, ticket, playbackRate, wakeLock, wifiLock, retryCount + 1, onFailed)
-        }, delay)
-      } else if (session != null) {
-        DLog.d(tag, "advancePlaylistQueue: Got server session, calling preparePlayer for ${plan.libraryItemId}")
-        startScope.launch {
-          if (startGate.admit(ticket) != null) applyStreamStart(session, null)
-          if (playlistQueue.getOrNull(playlistQueueIndex) === nextItem) prepareQueued(ticket, session, playbackRate) else dropResumingDisplay(ticket)
-          if (wifiLock.isHeld) wifiLock.release()
-          if (wakeLock.isHeld) wakeLock.release()
-        }
-      } else mainHandler.post {
-        if (!isServerReady && playlistQueue.getOrNull(playlistQueueIndex) === nextItem) {
-          blockQueueFor(ticket, nextItem)
-        } else {
-          // The server answered with an error: nothing to wait for
-          DLog.e(tag, "advancePlaylistQueue: Server play request failed for ${plan.libraryItemId} after ${retryCount + 1} attempts, giving up")
-          dropResumingDisplay(ticket)
-          dropWaitNotice()
-          onFailed?.invoke()
-        }
-        if (wifiLock.isHeld) wifiLock.release()
-        if (wakeLock.isHeld) wakeLock.release()
-      }
-    }
+  private fun mayStreamQueued() = mayStreamNext(isOnCellular(), deviceSettings.streamingUsingCellular, currentPlaybackSession?.isLocal == false)
+
+  private fun cancelQueueAdvance() {
+    advanceAttempt++
+    isAdvancing = false
+  }
+
+  private fun restoreAdvanceOrigin() {
+    val origin = advanceOrigin ?: return
+    val index = playlistQueue.take(playlistQueueIndex + 1).lastIndexOf(origin).takeIf { it >= 0 } ?: playlistQueue.indexOf(origin)
+    if (index >= 0) playlistQueueIndex = index
+  }
+
+  private fun stopQueueAdvance(reason: String) {
+    restoreAdvanceOrigin()
+    isAdvancing = false
+    // The ended player would otherwise still want to play, which keeps the service alive after a swipe
+    currentPlayer.pause()
+    AbsLogger.info("PlayerNotificationService", "Queue advance stopped: $reason")
+    clientEventEmitter?.onQueueAdvanceStopped(reason)
+  }
+
+  fun hasQueuedNext() = playlistQueueIndex >= 0 && playlistQueueIndex + 1 < playlistQueue.size
+
+  fun consumeQueueAdvance(): Boolean = isQueueAdvance.also { isQueueAdvance = false }
+
+  private fun isOnCellular(): Boolean {
+    val connectivityManager = getSystemService(ConnectivityManager::class.java) ?: return false
+    return connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
   }
 
   fun startNewPlaybackSession() {
@@ -2317,8 +2417,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     return false
   }
 
-  /** [nothingToRestore]: what a Play with nothing prepared and no last session to restore does instead. */
-  fun play(nothingToRestore: (() -> Unit)? = null) {
+  /**
+   * [restartIfEnded]: replay an ended item instead of moving on in the queue. [nothingToRestore]: what a Play with
+   * nothing prepared and no last session to restore does instead.
+   */
+  fun play(restartIfEnded: Boolean = false, nothingToRestore: (() -> Unit)? = null) {
     if (awaiting.isAwaiting) {
       // The user's Play may make the service foreground (from the app, or a media button that already did): the wait
       // keeps that, so its item may start later from the background
@@ -2365,6 +2468,25 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     if (currentPlayer.isPlaying) {
       DLog.d(tag, "Already playing")
       return
+    }
+    if (currentPlayer.playbackState == Player.STATE_ENDED) {
+      if (restartIfEnded) {
+        // Choosing the ended episode again replays it, whatever is queued after it
+        if (isAdvancing) restoreAdvanceOrigin()
+        cancelQueueAdvance()
+        seekPlayer(0L)
+      } else if (isAdvancing) {
+        DLog.d(tag, "Play received while the next item is being prepared")
+        playRequestDuringAdvance = true
+        return
+      } else if (hasQueuedNext()) {
+        // The queue stopped here (cellular data, server, sleep timer): Play moves on
+        advancePlaylistQueue()
+        if (isAdvancing) playRequestDuringAdvance = true
+        return
+      } else if (currentPlaybackSession?.isPodcastEpisode == true) {
+        seekPlayer(0L)
+      }
     }
     currentPlayer.volume = 1F
     currentPlayer.play()
@@ -2484,22 +2606,40 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     onMediaButtonHandled()
   }
 
+  // The player never started, so it reports no change: a UI already showing Play as pressed has to be told
+  private fun pauseAdvance() {
+    val wasPending = isPlayPending()
+    playRequestDuringAdvance = false
+    if (wasPending) clientEventEmitter?.onPlayingUpdate(false)
+  }
+
   fun pause() {
+    pauseAdvance()
     onPauseRequested()
     currentPlayer.pause()
   }
 
+  /** Play was pressed while the next item loads: nothing sounds yet, but a toggle now means Pause. */
+  fun isPlayPending() = isAdvancing && playRequestDuringAdvance == true
+
   fun playPause(): Boolean {
-    return if (currentPlayer.isPlaying) {
+    return if (currentPlayer.isPlaying || isPlayPending()) {
       pause()
       false
     } else {
       play()
-      true
+      // Not if the queue stayed where it stopped: the player would otherwise show as playing
+      currentPlayer.playbackState != Player.STATE_ENDED || isAdvancing || !hasQueuedNext()
     }
   }
 
   fun seekPlayer(time: Long) {
+    // Seeking in the ended item means staying with it: a late answer must not replace it
+    if (isAdvancing) {
+      restoreAdvanceOrigin()
+      cancelQueueAdvance()
+      clientEventEmitter?.onQueueAdvanceStopped("seek")
+    }
     var timeToSeek = time
     DLog.d(tag, "seekPlayer mediaCount = ${currentPlayer.mediaItemCount} | $timeToSeek")
     if (timeToSeek < 0) {
@@ -2555,7 +2695,11 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     // While an item is awaited its notification shows it: the keys must not move or play the open session
     override fun seekForward() { if (awaitingDisplay == null) jumpForward() }
     override fun seekBack() { if (awaitingDisplay == null) jumpBackward() }
-    override fun play() { if (awaiting.isAwaiting || awaitingDisplay != null) this@PlayerNotificationService.play() else super.play() }
+    override fun play() = this@PlayerNotificationService.play()
+    // The notification rewinds an ended item before Play, which would replay it instead of moving on
+    override fun seekToDefaultPosition() {
+      if (awaitingDisplay == null && (playbackState != Player.STATE_ENDED || !(isAdvancing || hasQueuedNext()))) super.seekToDefaultPosition()
+    }
     override fun getSeekForwardIncrement(): Long = deviceSettings.jumpForwardTimeMs
     override fun getSeekBackIncrement(): Long = deviceSettings.jumpBackwardsTimeMs
   }

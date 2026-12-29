@@ -15,6 +15,8 @@ import kotlin.concurrent.schedule
 import kotlin.math.roundToInt
 
 const val SLEEP_TIMER_CHIME_SOUND_VOLUME = 0.7f
+// An end-of-chapter timer this close to the duration stops at the end of the item
+private const val ITEM_END_TOLERANCE_MS = 1500L
 
 class SleepTimerManager
 constructor(private val playerNotificationService: PlayerNotificationService) {
@@ -29,6 +31,11 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
   private var isAutoSleepTimer: Boolean = false // When timer was auto-set
   private var autoTimerDisabled: Boolean = false // Disable until out of auto timer period
   private var sleepTimerSessionId: String = ""
+  private val warning = SleepTimerWarning()
+  // A tick already posted to the main looper still runs after its TimerTask is canceled
+  private var timerGeneration = 0
+  // Session and end time of an item the timer already stopped at: Play must not arm it on that end again
+  private var reachedItemEnd: Pair<String, Long>? = null
 
   /**
    * Gets the current time from the player notification service.
@@ -87,38 +94,43 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
    */
   private fun getSleepTimerTimeRemainingSeconds(speed: Float = 1f): Int {
     if (sleepTimerEndTime == 0L && sleepTimerLength > 0) { // For regular timer
-      return ((sleepTimerLength - sleepTimerElapsed) / 1000).toDouble().roundToInt()
+      return SleepTimerWarning.remainingSeconds(sleepTimerLength, sleepTimerElapsed)
     }
     // For chapter end timer
     if (sleepTimerEndTime <= 0) return 0
-    return (((sleepTimerEndTime - getCurrentTime()) / 1000).toDouble() / speed).roundToInt()
+    return SleepTimerWarning.remainingSecondsTo(sleepTimerEndTime, getCurrentTime(), speed)
   }
 
   /**
    * Sets the sleep timer.
    * @param time Long - the time to set the sleep timer for. When 0L, use end of chapter/track time.
+   * @param explicitEnd Long? - end time to use for an end of chapter timer instead of the current chapter end.
    * @return Boolean - true if the sleep timer was set successfully, false otherwise.
    */
-  private fun setSleepTimer(time: Long): Boolean {
+  private fun setSleepTimer(time: Long, explicitEnd: Long? = null): Boolean {
     DLog.d(tag, "Setting Sleep Timer for $time")
     sleepTimerTask?.cancel()
     sleepTimerRunning = true
     sleepTimerFinishedAt = 0L
     sleepTimerElapsed = 0L
+    warning.reset()
+    val generation = ++timerGeneration
     setVolume(1f)
 
     if (time == 0L) {
       // Get the current chapter time and set the sleep timer to the end of the chapter
-      val chapterEndTime = this.getChapterEndTime()
+      val chapterEndTime = explicitEnd ?: this.getChapterEndTime()
 
       if (chapterEndTime == null) {
         DLog.e(tag, "Setting sleep timer to end of chapter/track but there is no current session")
+        clearSleepTimer()
         return false
       }
 
       val currentTime = getCurrentTime()
       if (currentTime > chapterEndTime) {
         DLog.d(tag, "Invalid sleep timer - time is already past chapter time $chapterEndTime")
+        clearSleepTimer()
         return false
       }
 
@@ -144,58 +156,71 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
 
     sleepTimerTask =
             Timer("SleepTimer", false).schedule(0L, 1000L) {
-              Handler(Looper.getMainLooper()).post {
-                if (getIsPlaying()) {
-                  sleepTimerElapsed += 1000L
-
-                  val sleepTimeSecondsRemaining =
-                          getSleepTimerTimeRemainingSeconds(getPlaybackSpeed())
-                  DLog.v(
-                          tag,
-                          "Timer Elapsed $sleepTimerElapsed | Sleep TIMER time remaining $sleepTimeSecondsRemaining s"
-                  )
-
-                  if (sleepTimeSecondsRemaining > 0) {
-                    playerNotificationService.clientEventEmitter?.onSleepTimerSet(
-                            sleepTimeSecondsRemaining,
-                            isAutoSleepTimer
-                    )
-                  }
-
-                  if (sleepTimeSecondsRemaining == 30 && sleepTimerElapsed > 1 && DeviceManager.deviceData.deviceSettings?.enableSleepTimerAlmostDoneChime == true) {
-                    playChimeSound()
-                  }
-
-                  if (sleepTimeSecondsRemaining <= 0) {
-                    DLog.d(tag, "Sleep Timer Pausing Player on Chapter")
-                    playerNotificationService.mediaProgressSyncer.markNextPauseAsSleepTimer()
-                    pause()
-
-                    playerNotificationService.clientEventEmitter?.onSleepTimerEnded(
-                            getCurrentTime()
-                    )
-                    clearSleepTimer()
-                    sleepTimerFinishedAt = System.currentTimeMillis()
-                  } else if (sleepTimeSecondsRemaining <= 60 &&
-                                  DeviceManager.deviceData
-                                          .deviceSettings
-                                          ?.disableSleepTimerFadeOut != true
-                  ) {
-                    // Start fading out audio down to 10% volume
-                    val percentToReduce = 1 - (sleepTimeSecondsRemaining / 60F)
-                    val volume = 1f - (percentToReduce * 0.9f)
-                    DLog.v(
-                            tag,
-                            "SLEEP VOLUME FADE $volume | ${sleepTimeSecondsRemaining}s remaining"
-                    )
-                    setVolume(volume)
-                  } else {
-                    setVolume(1f)
-                  }
-                }
-              }
+              Handler(Looper.getMainLooper()).post { if (generation == timerGeneration) tick() }
             }
     return true
+  }
+
+  /** One second of the running timer. */
+  internal fun tick() {
+    // A tick posted just before the timer was cleared must not finish it again
+    if (!sleepTimerRunning || !getIsPlaying()) return
+    sleepTimerElapsed += 1000L
+
+    val sleepTimeSecondsRemaining = getSleepTimerTimeRemainingSeconds(getPlaybackSpeed())
+    DLog.v(tag, "Timer Elapsed $sleepTimerElapsed | Sleep TIMER time remaining $sleepTimeSecondsRemaining s")
+
+    if (sleepTimeSecondsRemaining > 0) {
+      playerNotificationService.clientEventEmitter?.onSleepTimerSet(sleepTimeSecondsRemaining, isAutoSleepTimer)
+    }
+
+    if (sleepTimeSecondsRemaining == 30 && sleepTimerElapsed > 1 && DeviceManager.deviceData.deviceSettings?.enableSleepTimerAlmostDoneChime == true) {
+      playChimeSound()
+    }
+
+    if (warning.onTick(isHeadsetExtendEnabled(), sleepTimerElapsed, sleepTimeSecondsRemaining) { hasExtensionRoom() }) {
+      playChimeSound()
+    }
+
+    if (sleepTimeSecondsRemaining <= 0) {
+      DLog.d(tag, "Sleep Timer Pausing Player on Chapter")
+      playerNotificationService.mediaProgressSyncer.markNextPauseAsSleepTimer()
+      pause()
+      finishSleepTimer()
+    } else if (sleepTimeSecondsRemaining <= 60 && DeviceManager.deviceData.deviceSettings?.disableSleepTimerFadeOut != true) {
+      // Start fading out audio down to 10% volume
+      val percentToReduce = 1 - (sleepTimeSecondsRemaining / 60F)
+      val volume = 1f - (percentToReduce * 0.9f)
+      DLog.v(tag, "SLEEP VOLUME FADE $volume | ${sleepTimeSecondsRemaining}s remaining")
+      setVolume(volume)
+    } else {
+      setVolume(1f)
+    }
+  }
+
+  /** Whether the running timer stops at the end of what is playing. */
+  fun isAtItemEnd(): Boolean = sleepTimerRunning && sleepTimerEndTime > 0L && sleepTimerEndTime >= getDuration() - ITEM_END_TOLERANCE_MS
+
+  /** The item ended before a tick could stop at its end. */
+  fun finishAtItemEnd() {
+    pause()
+    finishSleepTimer()
+  }
+
+  private fun finishSleepTimer() {
+    if (isAtItemEnd()) reachedItemEnd = playerNotificationService.currentPlaybackSession?.id?.let { it to sleepTimerEndTime }
+    playerNotificationService.clientEventEmitter?.onSleepTimerEnded(getCurrentTime())
+    clearSleepTimer()
+    sleepTimerFinishedAt = System.currentTimeMillis()
+  }
+
+  private fun isAfterReachedItemEnd() = reachedItemEnd?.first != null && reachedItemEnd?.first == playerNotificationService.currentPlaybackSession?.id
+
+  // An end-of-chapter timer (length 0) set now would stop at the item end that already stopped playback
+  private fun wouldStopAtReachedEnd(length: Long): Boolean {
+    val end = reachedItemEnd?.second ?: return false
+    if (length != 0L || !isAfterReachedItemEnd()) return false
+    return (getChapterEndTime() ?: end) >= end - ITEM_END_TOLERANCE_MS
   }
 
   /**
@@ -207,6 +232,7 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
    */
   fun setManualSleepTimer(playbackSessionId: String, time: Long, isChapterTime: Boolean): Boolean {
     sleepTimerSessionId = playbackSessionId
+    reachedItemEnd = null
     isAutoSleepTimer = false
     if (isChapterTime) {
       DLog.d(tag, "Setting manual sleep timer for end of chapter")
@@ -219,6 +245,7 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
 
   /** Clears the sleep timer. */
   private fun clearSleepTimer() {
+    timerGeneration++
     sleepTimerTask?.cancel()
     sleepTimerTask = null
     sleepTimerEndTime = 0
@@ -247,6 +274,54 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
 
     clearSleepTimer()
     playerNotificationService.clientEventEmitter?.onSleepTimerSet(0, false)
+  }
+
+  private fun isHeadsetExtendEnabled(): Boolean =
+          DeviceManager.deviceData.deviceSettings?.enableSleepTimerHeadsetExtend == true
+
+  /** Whether a headset media button press now should extend the timer instead of acting. */
+  fun canExtendFromWarning(): Boolean {
+    // Checked before the rest: every hardware media key asks, and the remaining time reads the player
+    if (!isHeadsetExtendEnabled() || !sleepTimerRunning) return false
+    return warning.canExtend(
+            true,
+            true,
+            getIsPlaying(),
+            getSleepTimerTimeRemainingSeconds(getPlaybackSpeed()),
+            sleepTimerEndTime == 0L,
+            sleepTimerLength
+    ) { warningChapterEnd() }
+  }
+
+  private fun hasExtensionRoom(): Boolean =
+          if (sleepTimerEndTime == 0L) SleepTimerWarning.durationExtendable(sleepTimerLength) else warningChapterEnd() != null
+
+  /**
+   * Extends the timer from its warning window without touching playback.
+   * @return Boolean - true if the timer was extended.
+   */
+  fun extendFromWarning(): Boolean {
+    if (!canExtendFromWarning()) return false
+    if (sleepTimerEndTime == 0L) {
+      DLog.d(tag, "Extending sleep timer from warning window to $sleepTimerLength")
+      vibrateFeedback()
+      return setSleepTimer(sleepTimerLength)
+    }
+    val end = warningChapterEnd() ?: return false
+    DLog.d(tag, "Extending end of chapter sleep timer from warning window to $end")
+    vibrateFeedback()
+    return setSleepTimer(0L, explicitEnd = end)
+  }
+
+  private fun warningChapterEnd(): Long? {
+    return SleepTimerWarning.chapterExtensionEnd(
+            playerNotificationService.getEndTimeOfChapterOrTrack(),
+            playerNotificationService.getEndTimeOfNextChapterOrTrack(),
+            sleepTimerEndTime,
+            getDuration(),
+            getCurrentTime(),
+            getPlaybackSpeed()
+    )
   }
 
   /** Provides vibration feedback when resetting the sleep timer. */
@@ -279,6 +354,10 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
     AbsLogger.info(tag, "playChimeSound: Playing sleep timer chime sound")
     val ctx = playerNotificationService.getContext()
     val mediaPlayer = MediaPlayer.create(ctx, R.raw.bell)
+    if (mediaPlayer == null) {
+      AbsLogger.error(tag, "playChimeSound: could not create the chime player")
+      return
+    }
     mediaPlayer.setVolume(SLEEP_TIMER_CHIME_SOUND_VOLUME, SLEEP_TIMER_CHIME_SOUND_VOLUME)
     mediaPlayer.start()
     mediaPlayer.setOnCompletionListener {
@@ -340,7 +419,9 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
     if (sleepTimerRunning) {
       // Reset the sleep timer if it has been running for at least 3 seconds or it is an end of
       // chapter/track timer
-      if (sleepTimerLength == 0L || sleepTimerElapsed > 3000L) {
+      // Under 10 s from the item's end there is no next chapter to move to: setting it again would drop it
+      val nearItemEnd = sleepTimerSessionId == playerNotificationService.currentPlaybackSession?.id && isAtItemEnd() && sleepTimerEndTime - getCurrentTime() < 10000L
+      if (!nearItemEnd && (sleepTimerLength == 0L || sleepTimerElapsed > 3000L)) {
         DLog.d(tag, "Resetting running sleep timer")
         vibrateFeedback()
         setSleepTimer(sleepTimerLength)
@@ -363,6 +444,14 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
       if (sleepTimerLength == 1000L) {
         DLog.d(tag, "Sleep timer cleared by manually subtracting time, clearing sleep timer")
         sleepTimerFinishedAt = 0L
+        return
+      }
+
+      if (wouldStopAtReachedEnd(sleepTimerLength)) {
+        // A shake still continues playback, only without a timer
+        sleepTimerFinishedAt = 0L
+        // The service's Play: the item may have ended, with the next one still loading
+        playerNotificationService.play()
         return
       }
 
@@ -404,7 +493,8 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
     if (sleepTimerEndTime == 0L) {
       // Fixed length
       sleepTimerLength += time
-      sleepTimerLength = minOf(sleepTimerLength, getDuration() - getCurrentTime())
+      // With something queued the timer runs on into it, so the item's end does not limit it
+      if (!playerNotificationService.hasQueuedNext()) sleepTimerLength = minOf(sleepTimerLength, getDuration() - getCurrentTime())
     } else {
       // Chapter end time
       sleepTimerEndTime =
@@ -493,7 +583,7 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
           DLog.i(tag, "Auto sleep timer is disabled for this time period")
         }
       } else {
-        if (isDuringAutoTime) {
+        if (isDuringAutoTime && !wouldStopAtReachedEnd(deviceSettings.sleepTimerLength)) {
           // Start an auto sleep timer
           val currentHour = currentCalendar.get(Calendar.HOUR_OF_DAY)
           val currentMin = currentCalendar.get(Calendar.MINUTE)
@@ -522,9 +612,12 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
     // If it hasn't changed OR the sleep timer is running then check reset the timer
     //   e.g. You set a manual sleep timer for 10 mins, then decide to change books, the sleep timer
     // will stay on and reset to 10 mins
-    if (sleepTimerSessionId == playbackSessionId || sleepTimerRunning) {
+    if (reachedItemEnd?.first != playbackSessionId) reachedItemEnd = null
+    // Moving on inside a queue is not the user choosing something: the timer neither restarts nor vibrates
+    val queueAdvance = playerNotificationService.consumeQueueAdvance()
+    if (!queueAdvance && (sleepTimerSessionId == playbackSessionId || sleepTimerRunning)) {
       checkShouldResetSleepTimer()
-    } else {}
+    }
     sleepTimerSessionId = playbackSessionId
 
     checkAutoSleepTimer()

@@ -512,13 +512,34 @@ class CatalogReader(
     return list
   }
 
+  /** Finished progress of one podcast: of episodes the replica has ([known] of them), and of any others. */
+  private class FinishedEpisodes(val known: Int, val matched: Int, val unmatched: Int)
+
+  private suspend fun finishedEpisodes(sc: String, podcastIds: List<String>): Map<String, FinishedEpisodes> {
+    val finished = progressFor(sc, podcastIds).filter { it.episodeId.isNotEmpty() && it.isFinished }.groupBy { it.libraryItemId }
+    val known = db.episodes().keysForPodcasts(sc, finished.keys.toList()).groupBy({ it.libraryItemId }, { it.id })
+    return finished.mapValues { (podcastId, rows) ->
+      val episodeIds = known[podcastId].orEmpty().toHashSet()
+      val matched = rows.count { it.episodeId in episodeIds }
+      FinishedEpisodes(episodeIds.size, matched, rows.size - matched)
+    }
+  }
+
+  /**
+   * As the server, no key when nothing is left. Progress may outlive an episode deleted on the server, so progress
+   * without an episode counts only for as many episodes as the replica has not read yet.
+   */
+  private fun putIncompleteEpisodes(item: JSONObject, finished: FinishedEpisodes?) {
+    val numEpisodes = item.optJSONObject("media")?.optInt("numEpisodes") ?: 0
+    val done = if (finished == null) 0 else finished.matched + minOf(finished.unmatched, maxOf(0, numEpisodes - finished.known))
+    if (numEpisodes > done) item.put("numEpisodesIncomplete", numEpisodes - done)
+  }
+
   private suspend fun results(sc: String, slice: List<QueryEntry>, mediaType: String, seriesFilterId: String?): JSONArray {
     val ids = slice.map { it.itemId }
     val json = db.items().json(sc, ids).associateBy { it.id }
     val seriesName = seriesFilterId?.let { db.series().get(sc, it)?.name }
-    val finishedEpisodes = if (mediaType == "podcast") {
-      progressFor(sc, ids).filter { it.episodeId.isNotEmpty() && it.isFinished }.groupingBy { it.libraryItemId }.eachCount()
-    } else emptyMap()
+    val finishedEpisodes = if (mediaType == "podcast") finishedEpisodes(sc, ids) else emptyMap()
     val out = JSONArray()
     for (entry in slice) {
       val row = json[entry.itemId] ?: continue
@@ -543,11 +564,7 @@ class CatalogReader(
         }
         is QueryEntry.Item -> entry.series?.let { putSeries(it) }
       }
-      if (mediaType == "podcast") {
-        val numEpisodes = item.optJSONObject("media")?.optInt("numEpisodes") ?: 0
-        val incomplete = numEpisodes - (finishedEpisodes[entry.itemId] ?: 0)
-        if (incomplete != 0) item.put("numEpisodesIncomplete", incomplete)
-      }
+      if (mediaType == "podcast") putIncompleteEpisodes(item, finishedEpisodes[entry.itemId])
       out.put(item)
     }
     return out
@@ -628,9 +645,7 @@ class CatalogReader(
     val authors = shelves.flatMap { s -> s.entities.mapNotNull { (it as? ShelfEntity.Author)?.authorId } }.distinct()
             .mapNotNull { db.authors().get(sc, it) }.associateBy { it.id }
     val podcastIds = shelves.filter { it.type == "podcast" }.flatMap { s -> s.entities.mapNotNull { (it as? ShelfEntity.Item)?.itemId } }
-    val finishedEpisodes = if (mediaType == "podcast" && podcastIds.isNotEmpty()) {
-      progressFor(sc, podcastIds).filter { it.episodeId.isNotEmpty() && it.isFinished }.groupingBy { it.libraryItemId }.eachCount()
-    } else emptyMap()
+    val finishedEpisodes = if (mediaType == "podcast" && podcastIds.isNotEmpty()) finishedEpisodes(sc, podcastIds) else emptyMap()
 
     val out = JSONArray()
     for (shelf in shelves) {
@@ -649,11 +664,7 @@ class CatalogReader(
               item.optJSONObject("media")?.optJSONObject("metadata")?.put("series", JSONObject().put("id", m.seriesId)
                       .put("name", series[m.seriesId]?.name ?: JSONObject.NULL).put("sequence", m.sequence ?: JSONObject.NULL))
             }
-            if (shelf.type == "podcast") {
-              val numEpisodes = item.optJSONObject("media")?.optInt("numEpisodes") ?: 0
-              val incomplete = numEpisodes - (finishedEpisodes[e.itemId] ?: 0)
-              if (incomplete != 0) item.put("numEpisodesIncomplete", incomplete)
-            }
+            if (shelf.type == "podcast") putIncompleteEpisodes(item, finishedEpisodes[e.itemId])
             entities.put(item)
           }
           is ShelfEntity.Series -> {

@@ -200,10 +200,29 @@ export function isPlayingOrUpcoming(items, currentIndex, item, session = null) {
   return pending.some((queued) => queueEntryKeys(queued).some((key) => wanted.has(key)))
 }
 
-// 'next' goes right after the current entry, 'end' after the last one. Played entries and the order of the rest never change.
+// 'next' goes right after the current entry, 'end' after the last one, but ahead of what only autoplay queued.
+// `item` may be a block of entries. Played entries and the order of the rest never change.
 export function insertQueueItem(items, currentIndex, item, position) {
-  if (position === 'next') return [...items.slice(0, currentIndex + 1), item, ...items.slice(currentIndex + 1)]
-  return [...items, item]
+  let after = position === 'next' ? currentIndex : items.length - 1
+  if (position !== 'next' && items.some((queued) => queued.auto)) {
+    after = currentIndex
+    items.forEach((queued, index) => {
+      if (index > currentIndex && !queued.auto) after = index
+    })
+  }
+  return [...items.slice(0, after + 1), ...[item].flat(), ...items.slice(after + 1)]
+}
+
+// The queue without the waiting automatic entries for these items, so the user's own can take their place
+export function takeAutoItem(items, currentIndex, item) {
+  const wanted = new Set([item].flat().flatMap(queueEntryKeys))
+  return items.filter((queued, index) => index <= currentIndex || !queued.auto || !queueEntryKeys(queued).some((key) => wanted.has(key)))
+}
+
+// Waiting automatic entries that were heard meanwhile, or all of them. null when there is nothing to drop.
+export function pruneAutoItems(items, currentIndex, { isFinished, dropAll = false }) {
+  const kept = items.filter((item, index) => index <= currentIndex || !item.auto || (!dropAll && (item.keepFinished || !isFinished(item))))
+  return kept.length === items.length ? null : kept
 }
 
 // A native queue the UI has no display copy of: kept as it is (its ids, ino, server and track count) so an insert never
@@ -278,8 +297,9 @@ export async function resolvePlaybackQueue(context, payload) {
 // `isConnectedToServer` only matters for a downloaded item (isLocal): its server identity is usable only on that server.
 export function queueEntryForItem(libraryItem, episode = null, isConnectedToServer = true) {
   const isLocal = !!libraryItem?.isLocal
-  const localLibraryItem = isLocal ? libraryItem : libraryItem?.localLibraryItem || null
   const localEpisode = episode ? (isLocal ? episode : episode.localEpisode || null) : null
+  // The local podcast without a local episode would play all its downloaded episodes as one item
+  const localLibraryItem = isLocal ? libraryItem : ((!episode || localEpisode) && libraryItem?.localLibraryItem) || null
   const serverLibraryItemId = !isLocal ? libraryItem?.id : isConnectedToServer ? libraryItem?.libraryItemId : null
   const serverEpisodeId = !episode ? null : !isLocal ? episode.id : isConnectedToServer ? episode.serverEpisodeId : null
   const metadata = libraryItem?.media?.metadata || {}

@@ -1,6 +1,7 @@
 package app.absplus.android.sync
 
 import app.absplus.android.db.authorRow
+import app.absplus.android.db.episodeRow
 import app.absplus.android.db.inMemoryReplica
 import app.absplus.android.db.itemEntity
 import app.absplus.android.db.libraryRow
@@ -118,13 +119,50 @@ class CatalogReaderTest {
     assertEquals("an addedAt list never reads progress", 2, progressCalls)
   }
 
+  /** A podcast of 10 episodes by the server's count, of which the replica has [read]. */
+  private fun fillPodcast(read: Int) = runBlocking {
+    db.libraries().upsertAll(listOf(libraryRow("srv", "pods", mediaType = "podcast")))
+    db.items().upsertAll(listOf(itemEntity("srv", "pod", libraryId = "pods", mediaType = "podcast").copy(
+            json = """{"id":"pod","libraryId":"pods","mediaType":"podcast","media":{"numEpisodes":10}}""")))
+    db.episodes().replaceForPodcast("srv", "pod", (1..read).map { episodeRow("srv", "ep$it", "pod", "pods") })
+  }
+
+  @Test
+  fun progressOfADeletedEpisodeIsNotSubtracted() {
+    fillPodcast(read = 10)
+    progressRows = (1..3).map { progress("pod", episodeId = "ep$it", isFinished = true) } +
+            (1..20).map { progress("pod", episodeId = "gone$it", isFinished = true) }
+    val item = items(req = request(libraryId = "pods")).getJSONArray("results").getJSONObject(0)
+    assertEquals(7, item.getInt("numEpisodesIncomplete"))
+  }
+
+  @Test
+  fun unreadEpisodesCountEveryFinishedProgressDownToZero() {
+    fillPodcast(read = 0)
+    progressRows = (1..3).map { progress("pod", episodeId = "ep$it", isFinished = true) }
+    val item = items(req = request(libraryId = "pods")).getJSONArray("results").getJSONObject(0)
+    assertEquals(7, item.getInt("numEpisodesIncomplete"))
+
+    progressRows = (1..20).map { progress("pod", episodeId = "ep$it", isFinished = true) }
+    val over = items(req = request(libraryId = "pods")).getJSONArray("results").getJSONObject(0)
+    assertFalse("never negative", over.has("numEpisodesIncomplete"))
+  }
+
+  @Test
+  fun finishedEpisodeNotReadYetIsSubtracted() {
+    fillPodcast(read = 9)
+    progressRows = (1..10).map { progress("pod", episodeId = "ep$it", isFinished = true) }
+    val item = items(req = request(libraryId = "pods")).getJSONArray("results").getJSONObject(0)
+    assertFalse(item.has("numEpisodesIncomplete"))
+
+    progressRows = listOf(progress("pod", episodeId = "ep10", isFinished = true))
+    val one = items(req = request(libraryId = "pods")).getJSONArray("results").getJSONObject(0)
+    assertEquals(9, one.getInt("numEpisodesIncomplete"))
+  }
+
   @Test
   fun numEpisodesIncompleteFromProgress() {
-    runBlocking {
-      db.libraries().upsertAll(listOf(libraryRow("srv", "pods", mediaType = "podcast")))
-      db.items().upsertAll(listOf(itemEntity("srv", "pod", libraryId = "pods", mediaType = "podcast").copy(
-              json = """{"id":"pod","libraryId":"pods","mediaType":"podcast","media":{"numEpisodes":10}}""")))
-    }
+    fillPodcast(read = 10)
     progressRows = (1..3).map { progress("pod", episodeId = "ep$it", isFinished = true) } + progress("pod", episodeId = "ep4")
     val first = items(req = request(libraryId = "pods")).getJSONArray("results").getJSONObject(0)
     assertEquals(7, first.getInt("numEpisodesIncomplete"))

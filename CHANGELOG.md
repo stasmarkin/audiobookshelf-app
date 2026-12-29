@@ -11,6 +11,15 @@ Merged into `plus`, not yet in a published release.
   player as finished now leaves it first, after its last progress sync: playback moves on to the next item of the
   queue, or the player closes when there is none. Before, playback went on, and its next progress sync marked the item
   as not finished again, so a finished episode came back to the Incomplete list.
+- **Podcast episodes play one after another** (contributed by Stanislav Markin): when an episode ends, the next one in
+  the podcast's episode order starts, wherever you started it; finished episodes are skipped and a setting turns it off.
+  For every queue, including playlists and series: if the next item cannot start (cellular streaming not allowed, or the
+  server does not answer) Play tries again instead of replaying the ended one, an end-of-chapter sleep timer at the end
+  of an item stops there and the next one does not start by itself, and the **Downloaded** filter of a downloaded podcast no longer shows an empty
+  list. Verified on an emulator except the cellular rule and removed downloads; not yet on a device.
+- **Play Next for an episode that isn't downloaded** (contributed by Stanislav Markin): if other episodes of the podcast
+  were downloaded, Play Next and Add to Queue on the podcast or episode page played those instead. The chosen episode is
+  now streamed.
 - **One-tap library switch** (contributed by Stanislav Markin): with exactly two libraries (for example books and
   podcasts), a tap on the library button in the top bar opens the other one; a long press opens the libraries menu.
   With one or three and more libraries a tap opens the menu, as before. Each library remembers its tab, sort and

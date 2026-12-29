@@ -196,3 +196,36 @@ Waiting respects the cellular streaming setting on a metered network: "Never" ke
 Rollback to the previous version: a queue saved with server IDs is still read by it; it streams those entries (or, after a restart, does not reattach the queue to a downloaded session). No data is lost.
 
 Tests: `PlaybackSourceResolverTest`, `QueueIdentityTest`, `AwaitingServerTest`, `AwaitingDisplayTest`, `AwaitingDisplayPublishTest`, `AwaitingServiceTest`, `WidgetAwaitingTest`, `PlaybackRestoreStoreTest`; JS `tests/playbackSource.test.mjs`, `tests/playbackQueue.test.mjs`, `tests/queue-restoration.test.mjs`, `tests/player-layout.test.mjs` (the label), `tests/awaitingPlayer.test.mjs` (the awaited book).
+
+## Later change: podcast episodes play one after another
+
+On Android, when a podcast episode ends, the next one in that podcast starts, wherever the episode was started from. **Settings → Play the next podcast episode automatically** is on by default; switching it off removes the waiting automatic entries and keeps the ones the user queued.
+
+### Which episodes follow
+
+- The order is the podcast's current episode sort, including its own sort override. From the podcast page only episodes visible under the current filter are queued; other screens apply no filter.
+- Finished episodes are skipped, by local or server progress, except under the **Complete** filter. The episode the user chose always plays.
+- At most 100 episodes are queued after the current one.
+- Playback never waits for the episode list: screens without it start the chosen episode first and the queue is filled when the list arrives. Without the server only downloaded episodes are queued.
+- The podcast page's Play button plays what the list shows. With nothing unfinished on screen (outside **Complete**) it plays one episode and queues nothing.
+- While casting, the queue uses server ids.
+
+`utils/podcastQueue.js` builds the list; `AudioPlayerContainer` writes it into the same `playbackQueue` that playlists and series use. Automatic entries are marked `auto`: **Play Next** and **Add to Queue** go ahead of them, adding one of them moves it and makes it the user's own, and one that gets finished meanwhile is dropped.
+
+### When an episode or book ends
+
+These rules are native and apply to every queue, including playlists and series.
+
+- A next item that would stream over cellular data follows the streaming setting: **Always** plays it, **Never** stops, **Ask** plays it only if the item that ended was streamed too. The check is repeated before every server request and before the answer is used.
+- With the server away the queue waits on the item (see "A stream that loses its server waits") instead of stopping. A server item the server refuses is retried three times. On a stop (cellular data or server) the queue stays on the ended item, the player is paused, and Play tries again. Choosing the ended episode in a list replays it, and seeking in it while the next one is loading keeps it.
+- A removed podcast download is skipped. An unavailable SD card, or a removed book download, clears the queue as before.
+- A timed sleep timer keeps running into the next item. An end-of-chapter timer at the end of an item normally pauses in its last second; Play finishes it and moves on without setting the timer on that end again, and a shake does the same. If the item ends before the timer's tick (faster playback), the next one is loaded and left paused.
+- With a queue, Android Auto no longer also starts its own next podcast episode.
+
+### Limitations
+
+- An episode downloaded after the queue was built still streams, and newly published episodes join only on the next start.
+- If the app is closed, or the episode ends, before the list arrives, only the chosen episode plays.
+- iOS and web build no queue.
+
+Tests: `tests/podcastQueue.test.mjs`, `tests/podcastAutoplay.test.mjs`, `tests/queueAdvanceStopped.test.mjs`, and the Kotlin `EndOfItemTest`, `QueueAdvanceTest` and `SleepTimerQueueTest`. On an emulator (Android 15) transitions from the podcast page, Latest, Home and the episode page, with the screen off and in the background, filters, manual queueing, the sleep timer, an unreachable server and Play from the notification were verified. Starting from Local Media or the listening history, a physical device, headset buttons, shake, real cellular data, removed downloads, casting and Android Auto are covered by automated tests only or not at all.

@@ -144,6 +144,11 @@ abstract class EpisodeDao {
   @Query("SELECT id, libraryItemId, publishedAt, addedAt FROM podcast_episodes WHERE serverConfigId = :sc AND libraryId = :libraryId")
   abstract suspend fun keys(sc: String, libraryId: String): List<EpisodeKey>
 
+  suspend fun keysForPodcasts(sc: String, podcastIds: List<String>): List<EpisodeKey> = inChunks(podcastIds) { keysForPodcastsChunk(sc, it) }.flatten()
+
+  @Query("SELECT id, libraryItemId, publishedAt, addedAt FROM podcast_episodes WHERE serverConfigId = :sc AND libraryItemId IN (:podcastIds)")
+  abstract suspend fun keysForPodcastsChunk(sc: String, podcastIds: List<String>): List<EpisodeKey>
+
   /** [pattern] comes from `searchPattern`; the JSON of the matches is read with [byIds]. */
   @Query("""SELECT id, libraryItemId, publishedAt, addedAt FROM podcast_episodes WHERE serverConfigId = :sc
             AND libraryId = :libraryId AND searchKey LIKE :pattern ESCAPE '\' ORDER BY addedAt, id LIMIT :limit""")
