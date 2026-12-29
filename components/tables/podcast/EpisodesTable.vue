@@ -146,7 +146,7 @@ export default {
       ]
     },
     episodesFiltered() {
-      return this.episodesCopy.filter((ep) => episodeMatchesFilter(this.filterKey, { progress: this.getEpisodeProgress(ep), isDownloaded: !!this.localEpisodeMap[ep.id] }))
+      return this.episodesCopy.filter((ep) => episodeMatchesFilter(this.filterKey, { progress: this.getEpisodeProgress(ep), isDownloaded: this.isLocal || !!this.localEpisodeMap[ep.id] }))
     },
     // What playback started from a row continues with
     queueSource() {

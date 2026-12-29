@@ -19,7 +19,7 @@ function listEpisodes({ libraryItem, localLibraryItem, isLocal, settings, getSer
       serverLibraryItemId,
       serverEpisodeId,
       progress: isLocal ? localProgress : serverProgress,
-      isDownloaded: downloaded.has(episode.id),
+      isDownloaded: isLocal || downloaded.has(episode.id),
       isFinished: !!(localProgress?.isFinished || serverProgress?.isFinished)
     }
   })
@@ -38,6 +38,8 @@ function queueItem(libraryItem, local, row, useLocal, filter) {
     episodeId: onServer ? row.serverEpisodeId : row.localEpisode.id,
     localLibraryItem: paired ? { id: local.id, libraryItemId: local.libraryItemId || null, isLocal: true, coverContentUrl: local.coverContentUrl || null, media: { metadata: { title: local.media?.metadata?.title } } } : null,
     localEpisode: paired ? { id: row.localEpisode.id } : null,
+    // A cast entry plays from the server, but what was heard of the download still counts
+    ...(!paired && row.localEpisode ? { localProgressKey: { libraryItemId: local.id, episodeId: row.localEpisode.id } } : {}),
     libraryItem: onServer ? { id: row.serverLibraryItemId, mediaType: 'podcast', updatedAt: libraryItem.updatedAt, media: { coverPath: libraryItem.media?.coverPath, metadata: { title: metadata.title, author: metadata.author } } } : null,
     displayTitle: row.episode.title,
     displayAuthor: metadata.author,

@@ -452,7 +452,7 @@ export default {
             const have = new Set(current.items.filter((item, index) => index <= current.currentIndex || !item.auto).flatMap(queueEntryKeys))
             const fresh = appendItems.filter((item) => !queueEntryKeys(item).some((key) => have.has(key)))
             if (!fresh.length) return null
-            return fresh.reduce((items, item) => insertQueueItem(takeAutoItem(items, current.currentIndex, item), current.currentIndex, item, 'end'), current.items)
+            return insertQueueItem(takeAutoItem(current.items, current.currentIndex, fresh), current.currentIndex, fresh, 'end')
           },
           { adoptSession: true, retryOnAdvance: true }
         )
@@ -528,7 +528,7 @@ export default {
     // The podcast with its episodes, for screens that do not have them; offline only the downloads are known
     async loadPodcastForQueue({ libraryItemId, localLibraryItemId }) {
       const serverId = libraryItemId && !libraryItemId.startsWith('local') ? libraryItemId : null
-      const server = serverId ? await this.$nativeHttp.get(`/api/items/${serverId}?expanded=1`, { connectTimeout: 7000 }).catch(() => null) : null
+      const server = serverId ? await this.$nativeHttp.get(`/api/items/${serverId}?expanded=1`, { connectTimeout: 7000, readTimeout: 30000 }).catch(() => null) : null
       let local = null
       if (localLibraryItemId) local = await this.$db.getLocalLibraryItem(localLibraryItemId)
       else if (serverId) local = await this.$db.getLocalLibraryItemByLId(serverId)
@@ -542,28 +542,33 @@ export default {
         const isLocal = payload.libraryItemId.startsWith('local')
         const data = source?.libraryItem ? source : await this.loadPodcastForQueue({ libraryItemId: isLocal ? payload.serverLibraryItemId : payload.libraryItemId, localLibraryItemId: isLocal ? payload.libraryItemId : null })
         if (token !== this.podcastQueueToken) return log('dropped, superseded')
-        if (!data) return log('dropped, podcast unavailable')
-        const [selected, ...tail] = podcastQueueItems({
-          ...data,
-          settings: this.$store.state.user.settings,
-          getServerProgress: (libraryItemId, episodeId) => this.$store.getters['user/getUserMediaProgress'](libraryItemId, episodeId),
-          getLocalProgress: (libraryItemId, episodeId) => this.$store.getters['globals/getLocalMediaProgressById'](libraryItemId, episodeId),
-          selectedEpisodeId: payload.serverEpisodeId || payload.episodeId,
-          useLocal: !this.$store.state.isCasting
-        })
+        const [selected, ...tail] = data
+          ? podcastQueueItems({
+              ...data,
+              settings: this.$store.state.user.settings,
+              getServerProgress: (libraryItemId, episodeId) => this.$store.getters['user/getUserMediaProgress'](libraryItemId, episodeId),
+              getLocalProgress: (libraryItemId, episodeId) => this.$store.getters['globals/getLocalMediaProgressById'](libraryItemId, episodeId),
+              selectedEpisodeId: payload.serverEpisodeId || payload.episodeId,
+              useLocal: !this.$store.state.isCasting
+            })
+          : []
         const item = requestQueueItem(payload)
         const added = await this.appendAutoItems(token, (queue) => {
           const index = queue.currentIndex
           const current = queue.items[index]
           if (!this.isPodcastAutoplayOn() || !isSameQueueEntry(current, item)) return null
+          // The episode's place in the list is unknown: what an earlier list queued no longer applies
+          if (!selected) return pruneAutoItems(queue.items, index, { dropAll: true })
           const manual = queue.items.slice(index + 1).filter((entry) => !entry.auto)
           const waiting = new Set([current, ...manual].flatMap(queueEntryKeys))
           const auto = tail.filter((entry) => !queueEntryKeys(entry).some((key) => waiting.has(key)) && (entry.keepFinished || !this.isQueueItemFinished(entry)))
           // The entry playback started with has only ids; the list supplies its title and cover
-          const described = selected ? { ...current, displayTitle: current.displayTitle || selected.displayTitle, displayAuthor: current.displayAuthor || selected.displayAuthor, libraryItem: current.libraryItem || selected.libraryItem, localLibraryItem: current.localLibraryItem && (selected.localLibraryItem || current.localLibraryItem) } : current
+          const described = { ...current, displayTitle: current.displayTitle || selected.displayTitle, displayAuthor: current.displayAuthor || selected.displayAuthor, libraryItem: current.libraryItem || selected.libraryItem, localLibraryItem: current.localLibraryItem && (selected.localLibraryItem || current.localLibraryItem) }
           return [...queue.items.slice(0, index), described, ...manual, ...auto]
         })
-        log(added ? `${tail.length} episodes follow` : 'dropped, the queue moved on')
+        log(!data ? 'podcast unavailable' : added ? `${tail.length} episodes follow` : 'nothing written')
+        // Progress may have changed while the list was being written
+        if (added) await this.pruneAutoQueue()
       } catch (error) {
         console.error('[AudioPlayerContainer] Failed to build the podcast queue', error)
         log(`failed: ${error.message}`)
@@ -573,7 +578,8 @@ export default {
       return this.mutateQueue((queue) => (token === this.podcastQueueToken ? build(queue) : null), { retryOnAdvance: true, silent: true })
     },
     isQueueItemFinished(item) {
-      const local = item.localLibraryItem && item.localEpisode && this.$store.getters['globals/getLocalMediaProgressById'](item.localLibraryItem.id, item.localEpisode.id)
+      const key = item.localProgressKey || (item.localLibraryItem && item.localEpisode && { libraryItemId: item.localLibraryItem.id, episodeId: item.localEpisode.id })
+      const local = key && this.$store.getters['globals/getLocalMediaProgressById'](key.libraryItemId, key.episodeId)
       const server = item.episodeId && this.$store.getters['user/getUserMediaProgress'](item.libraryItemId, item.episodeId)
       return !!(local?.isFinished || server?.isFinished)
     },

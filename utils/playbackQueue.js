@@ -143,7 +143,7 @@ export function isPlayingOrUpcoming(items, currentIndex, item, session = null) {
 }
 
 // 'next' goes right after the current entry, 'end' after the last one, but ahead of what only autoplay queued.
-// Played entries and the order of the rest never change.
+// `item` may be a block of entries. Played entries and the order of the rest never change.
 export function insertQueueItem(items, currentIndex, item, position) {
   let after = position === 'next' ? currentIndex : items.length - 1
   if (position !== 'next' && items.some((queued) => queued.auto)) {
@@ -152,12 +152,12 @@ export function insertQueueItem(items, currentIndex, item, position) {
       if (index > currentIndex && !queued.auto) after = index
     })
   }
-  return [...items.slice(0, after + 1), item, ...items.slice(after + 1)]
+  return [...items.slice(0, after + 1), ...[item].flat(), ...items.slice(after + 1)]
 }
 
-// The queue without the waiting automatic entry for this item, so the user's own can take its place
+// The queue without the waiting automatic entries for these items, so the user's own can take their place
 export function takeAutoItem(items, currentIndex, item) {
-  const wanted = new Set(queueEntryKeys(item))
+  const wanted = new Set([item].flat().flatMap(queueEntryKeys))
   return items.filter((queued, index) => index <= currentIndex || !queued.auto || !queueEntryKeys(queued).some((key) => wanted.has(key)))
 }
 

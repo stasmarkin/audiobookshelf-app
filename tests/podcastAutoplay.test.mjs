@@ -270,6 +270,47 @@ test('Play on the playing episode keeps queued entries and rebuilds what autopla
   assert.equal(app.calls.prepare.length, 1, 'the loaded episode is not prepared again')
 })
 
+test('a replay whose list cannot be loaded drops the automatic entries and keeps the queued ones', async () => {
+  let online = true
+  const app = ui({
+    loader: async () => {
+      if (!online) throw new Error('offline')
+      return serverPodcast()
+    }
+  })
+  await app.play(playA())
+  await app.ctx.playNextSingleItem(manual('X'))
+  online = false
+  await app.play(playA())
+  assert.equal(app.shown(), 'A X')
+  assert.equal(app.nativeIds(), 'A X')
+})
+
+test('progress that changes while the list is being written is applied once it is written', async () => {
+  const app = await waitingForList()
+  const gate = deferred()
+  app.holds.set = gate.promise
+  await app.arrive()
+  app.state.user.user.mediaProgress = [finished('C')]
+  // What the progress watcher does meanwhile: there is nothing on screen to drop yet
+  app.ctx.pruneAutoQueue()
+  gate.resolve()
+  await settle()
+  assert.equal(app.shown(), 'A B* D*')
+  assert.equal(app.nativeIds(), 'A B D')
+})
+
+test('a cast queue keeps server ids and still drops what was heard of the download', async () => {
+  const app = ui({ local: localPodcast('A', 'B', 'C') })
+  app.state.isCasting = true
+  await app.play({ libraryItemId: 'local_p', episodeId: 'local_A', serverLibraryItemId: 'p', serverEpisodeId: 'A' })
+  assert.equal(app.nativeIds(), 'A B C D')
+  assert.ok(app.native.items.every((item) => item.libraryItemId === 'p'))
+  app.state.globals.localMediaProgress = [{ localEpisodeId: 'local_C', isFinished: true }]
+  await app.ctx.pruneAutoQueue()
+  assert.equal(app.nativeIds(), 'A B D')
+})
+
 test('Play on the current episode of a playlist, outside the playlist, drops the playlist', async () => {
   const app = ui()
   const items = ['A', 'Z'].map((id) => ({ libraryItemId: 'p', episodeId: id }))

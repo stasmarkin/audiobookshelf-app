@@ -737,6 +737,8 @@ test('autoplay entries stay behind what the user queues, and only waiting ones a
   assert.equal(list(insertQueueItem(items, 0, entry('X'), 'next')), 'A X M B C')
   assert.equal(list(insertQueueItem([entry('A'), entry('M')], 0, entry('X'), 'end')), 'A M X')
 
+  assert.equal(list(insertQueueItem(items, 0, [entry('X'), entry('Y')], 'end')), 'A M X Y B C')
+  assert.equal(list(takeAuto(items, 0, [entry('B'), entry('C')])), 'A M')
   assert.equal(list(takeAuto(items, 0, entry('B'))), 'A M C')
   assert.equal(list(takeAuto(items, 2, entry('B'))), 'A M B C', 'the playing entry stays')
   assert.equal(list(takeAuto(items, 0, entry('M'))), 'A M B C', 'the user’s entry stays')

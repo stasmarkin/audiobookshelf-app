@@ -115,3 +115,9 @@ test('the Play button: first visible unfinished, complete replay, single episode
   assert.deepEqual(pick({ filter: 'incomplete', server: episodes(5).map((e) => done(e.id)) }), { episodeId: 'e5', withQueue: false })
   assert.equal(pick({ libraryItem: podcast(0) }), null)
 })
+
+test('every episode of a downloaded podcast counts as downloaded', () => {
+  const list = { libraryItem: localCopy('e1', 'e2', 'e3'), isLocal: true, filter: 'downloaded' }
+  assert.deepEqual(ids(podcastQueueItems(params({ ...list, selectedEpisodeId: 'local_e3' }))), ['e3', 'e2', 'e1'])
+  assert.deepEqual(pickPodcastEpisode(params(list)), { episodeId: 'local_e3', withQueue: true })
+})
