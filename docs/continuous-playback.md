@@ -216,15 +216,15 @@ On Android, when a podcast episode ends, the next one in that podcast starts, wh
 
 These rules are native and apply to every queue, including playlists and series.
 
-- A next item that would stream over cellular data follows the streaming setting: **Always** plays it, **Never** stops, **Ask** plays it only if the item that ended was streamed too. The check is repeated before every server request and before the answer is used.
+- A next item that would stream over cellular data follows the streaming setting: **Always** plays it, **Never** stops, **Ask** plays it only if the item that ended was streamed too. The check is repeated before every server request and before the answer is used. After a wait for the server **Never** goes on waiting for another network and **Ask** continues paused.
 - With the server away the queue waits on the item (see "A stream that loses its server waits") instead of stopping. A server item the server refuses is retried three times. On a stop (cellular data or server) the queue stays on the ended item, the player is paused, and Play tries again. Choosing the ended episode in a list replays it, and seeking in it while the next one is loading keeps it.
-- A removed podcast download is skipped. An unavailable SD card, or a removed book download, clears the queue as before.
+- A queued episode whose download was removed streams like any other (the queue holds server ids); one whose downloaded file is missing, or that only exists on the device, is skipped. An unavailable SD card, or a removed book download, clears the queue as before.
 - A timed sleep timer keeps running into the next item. An end-of-chapter timer at the end of an item normally pauses in its last second; Play finishes it and moves on without setting the timer on that end again, and a shake does the same. If the item ends before the timer's tick (faster playback), the next one is loaded and left paused.
 - With a queue, Android Auto no longer also starts its own next podcast episode.
 
 ### Limitations
 
-- An episode downloaded after the queue was built still streams, and newly published episodes join only on the next start.
+- Newly published episodes join only on the next start.
 - If the app is closed, or the episode ends, before the list arrives, only the chosen episode plays.
 - iOS and web build no queue.
 

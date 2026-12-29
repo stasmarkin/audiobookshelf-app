@@ -287,7 +287,7 @@ class QueueAdvanceTest {
 
   @Test fun aSessionThatArrivesAfterTheAdvanceWasCanceledIsClosed() {
     val closed = mutableListOf<String>()
-    service.closeUnusedSession = { closed += it }
+    service.closeUnusedSession = { session, _ -> closed += session.id }
     queueAB()
     f.advance()
     service.seekPlayer(100_000L)
@@ -344,7 +344,7 @@ class QueueAdvanceTest {
 
   @Test fun aLateAnswerForTheSessionInUseDoesNotCloseIt() {
     val closed = mutableListOf<String>()
-    service.closeUnusedSession = { closed += it }
+    service.closeUnusedSession = { session, _ -> closed += session.id }
     queueAB()
     f.advance()
     service.seekPlayer(100_000L)
@@ -367,7 +367,7 @@ class QueueAdvanceTest {
 
   @Test fun aSessionThatArrivesOverForbiddenDataIsClosedUnused() {
     val closed = mutableListOf<String>()
-    service.closeUnusedSession = { closed += it }
+    service.closeUnusedSession = { session, _ -> closed += session.id }
     queueAB()
     f.advance()
     f.onCellular(NEVER)
@@ -442,5 +442,118 @@ class QueueAdvanceTest {
     f.answer(b)
     assertFalse(f.prepared.last().playWhenReady)
     assertFalse(service.isQueueAdvance)
+  }
+
+  // --- waiting for the server between two items ---
+
+  @Test fun aServerThatRefusesAfterTheWaitReturnsToTheEndedItemInsteadOfSkipping() {
+    f.serverAway()
+    f.ended(a, entry("a"), entry("b"), entry("c"))
+    f.advance()
+    assertEquals(1, service.playlistQueueIndex)
+    assertTrue(service.awaiting.isAwaiting)
+    f.serverBack()
+    failTimes(4)
+    assertEquals(0, service.playlistQueueIndex)
+    assertEquals(listOf("server"), f.stops)
+    f.play()
+    assertEquals("b", f.requests.last().first.episodeId)
+  }
+
+  @Test fun anAdvanceThatWaitedIsStillAnAdvanceForTheSleepTimer() {
+    f.serverAway()
+    queueAB()
+    f.advance()
+    f.serverBack()
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+    assertTrue(service.isQueueAdvance)
+  }
+
+  @Test fun aPauseDuringTheWaitLoadsTheNextItemPaused() {
+    f.serverAway()
+    queueAB()
+    f.advance()
+    service.pause()
+    f.serverBack()
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun cellularDataForbiddenAfterTheWaitKeepsWaiting() {
+    f.serverAway()
+    queueAB()
+    f.advance()
+    f.serverBack()
+    f.onCellular(NEVER)
+    f.answer(b)
+    assertTrue(f.prepared.isEmpty())
+    assertTrue(service.awaiting.isAwaiting)
+    assertEquals(1, service.playlistQueueIndex)
+  }
+
+  // --- an item left before its end (marked finished) ---
+
+  private fun leaveA() {
+    queueAB()
+    f.playbackState = Player.STATE_READY
+    f.playing = true
+    service.endCurrentItem {}
+    f.settle()
+    f.playing = false
+  }
+
+  @Test fun playWhileTheNextItemLoadsNeverResumesTheItemThatWasLeft() {
+    leaveA()
+    f.playerCalls.clear()
+    service.pause()
+    f.play()
+    assertFalse("play" in f.playerCalls)
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun removingTheNextItemWhileItLoadsClosesTheItemThatWasLeft() {
+    leaveA()
+    service.playlistQueue = listOf(entry("a"))
+    f.answer(b)
+    assertTrue(f.prepared.isEmpty())
+    assertNull(service.currentPlaybackSession)
+  }
+
+  @Test fun leavingTheEndedItemWhileTheNextLoadsKeepsTheNextAndClosesOnlyOnFailure() {
+    f.ended(a, entry("a"), entry("b"), entry("c"))
+    f.advance()
+    var synced = 0
+    service.endCurrentItem { synced++ }
+    f.settle()
+    assertEquals(1, synced)
+    assertEquals("nothing is skipped", 1, service.playlistQueueIndex)
+    f.answer(b)
+    assertEquals("b", f.prepared.single().session.episodeId)
+
+    f.ended(a, entry("a"), entry("b"))
+    f.advance()
+    service.endCurrentItem {}
+    failTimes(4)
+    assertNull(service.currentPlaybackSession)
+  }
+
+  // --- the UI is told, and the last request wins ---
+
+  @Test fun anAdvanceThatRunsOutOfItemsIsReported() {
+    f.ended(a, entry("a"), local("b"))
+    f.advance()
+    assertTrue(service.playlistQueue.isEmpty())
+    assertEquals(listOf("missing"), f.stops)
+  }
+
+  @Test fun losingAudioFocusAfterPlayWhileLoadingLeavesTheNextItemPaused() {
+    queueAB()
+    f.advance(playWhenReady = false)
+    f.play()
+    service.onPlayWhenReadyOff()
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
   }
 }

@@ -10,6 +10,8 @@ import app.absplus.android.data.*
 import app.absplus.android.device.DeviceManager
 import app.absplus.android.managers.DbManager
 import app.absplus.android.player.PlayerNotificationService.PlaylistQueueItem
+import app.absplus.android.sync.ActiveServer
+import app.absplus.android.sync.ServerState
 import app.absplus.android.sync.SyncEngine
 import com.google.android.exoplayer2.PlaybackParameters
 import com.google.android.exoplayer2.Player
@@ -96,7 +98,29 @@ class QueueFixture {
   fun idle(seconds: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
 
   /** The start of a queue item reads its copies and progress off the main thread. */
-  fun settle() = repeat(30) { idle(); Thread.sleep(3) }
+  fun settle() {
+    val deadline = System.nanoTime() + 5_000_000_000L
+    // An answer starts another job on the main looper, so the last one is looked up again each round
+    do { idle(); if (service.queueStartJob?.isActive == true) Thread.sleep(2) } while (service.queueStartJob?.isActive == true && System.nanoTime() < deadline)
+    check(service.queueStartJob?.isActive != true) { "the queue start did not finish" }
+    idle()
+  }
+
+  /** The server goes away before the next item is requested: the queue waits on it. */
+  fun serverAway() {
+    val config = ServerConnectionConfig("cfg", 0, "srv", "https://abs.test.invalid", null, "u", "user", "synthetic", null)
+    DeviceManager.deviceData.serverConnectionConfigs.add(config)
+    ActiveServer.init(ctx)
+    ActiveServer.remember("cfg")
+    service.isQueueServerReady = { false }
+  }
+
+  fun serverBack() {
+    service.isQueueServerReady = { true }
+    val action = service.awaiting.onServerState(ServerState.ONLINE, "cfg")
+    service.javaClass.declaredMethods.single { it.name == "perform" }.apply { isAccessible = true }.invoke(service, action)
+    settle()
+  }
 
   fun advance(playWhenReady: Boolean = true) {
     service.advancePlaylistQueue(playWhenReady)
