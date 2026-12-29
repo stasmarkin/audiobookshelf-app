@@ -4,19 +4,20 @@
 
     <p v-if="catalogNotLoaded" class="text-fg-muted text-center py-6">{{ $strings.MessageCatalogNotLoaded }}</p>
     <template v-for="episode in recentEpisodes">
-      <tables-podcast-latest-episode-row :episode="episode" :local-episode="localEpisodeMap[episode.id]" :library-item-id="episode.libraryItemId" :local-library-item-id="localEpisodeMap[episode.id]?.localLibraryItemId" :key="episode.id" @addToPlaylist="addEpisodeToPlaylist" />
+      <tables-podcast-latest-episode-row :episode="episode" :local-episode="localEpisodeMap[episode.id]" :library-item-id="episode.libraryItemId" :local-library-item-id="localEpisodeMap[episode.id]?.localLibraryItemId" :key="episode.id" @showMore="showEpisodeMenu" />
     </template>
   </div>
 </template>
 
 <script>
+import queueActions from '@/mixins/queueActions'
 import requiresServer from '@/mixins/requiresServer'
 import { createDebouncer } from '@/utils/catalogRefresh'
 
 const PAGE_SIZE = 50
 
 export default {
-  mixins: [requiresServer],
+  mixins: [requiresServer, queueActions],
   data() {
     return {
       processing: false,
@@ -63,8 +64,17 @@ export default {
     }
   },
   methods: {
-    async addEpisodeToPlaylist(episode) {
-      if (!this.isServerOnline) return
+    // Play Next, Add to Queue and Add to Playlist, in the player's shared menu. The podcast item is only fetched
+    // if Add to Playlist is chosen; the queue entry needs just what this row already knows.
+    showEpisodeMenu(episode) {
+      const localEpisode = this.localEpisodeMap[episode.id] || null
+      const localLibraryItem = (localEpisode && this.localLibraryItems.find((li) => li.id === localEpisode.localLibraryItemId)) || null
+      const podcast = episode.podcast || {}
+      const libraryItem = { id: episode.libraryItemId, mediaType: 'podcast', media: { coverPath: podcast.coverPath || null, metadata: podcast.metadata || {} }, localLibraryItem }
+      this.openQueueActions(libraryItem, { ...episode, localEpisode }, () => this.playlistItemFor(episode))
+    },
+    async playlistItemFor(episode) {
+      if (!this.isServerOnline) return null
       const answer = await this.$absData.getLibraryItem({ id: episode.libraryItemId }).catch((error) => {
         console.error('Failed to get library item', error)
         return null
@@ -72,11 +82,9 @@ export default {
       const libraryItem = answer?.libraryItem
       if (!libraryItem) {
         this.$toast.error('Failed to get library item')
-        return
+        return null
       }
-
-      this.$store.commit('globals/setSelectedPlaylistItems', [{ libraryItem, episode }])
-      this.$store.commit('globals/setShowPlaylistsAddCreateModal', true)
+      return { libraryItem, episode }
     },
     async loadRecentEpisodes(page = 0) {
       const libraryId = this.currentLibraryId

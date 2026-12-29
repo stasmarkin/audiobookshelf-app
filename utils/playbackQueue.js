@@ -180,6 +180,52 @@ export function sessionToQueueItem(session) {
   }
 }
 
+// Every identity an entry answers to: its device identity (the local copy when there is one) and its server identity.
+// A downloaded episode and the same episode streamed from the server are one queue item.
+export function queueEntryKeys(item) {
+  const device = nativeQueueItems([item])[0]
+  const keys = [`${device.libraryItemId}|${device.episodeId || ''}`]
+  if (item.libraryItemId) keys.push(`${item.libraryItemId}|${item.episodeId || ''}`)
+  return keys
+}
+
+// The item is already the one playing or waiting in the queue. Entries before the current one were played already
+// and do not count, so something heard earlier can be queued again.
+export function isPlayingOrUpcoming(items, currentIndex, item, session = null) {
+  const wanted = new Set(queueEntryKeys(item))
+  const pending = items.slice(Math.max(currentIndex, 0))
+  if (session) pending.push(sessionToQueueItem(session))
+  return pending.some((queued) => queueEntryKeys(queued).some((key) => wanted.has(key)))
+}
+
+// 'next' goes right after the current entry, 'end' after the last one. Played entries and the order of the rest never change.
+export function insertQueueItem(items, currentIndex, item, position) {
+  if (position === 'next') return [...items.slice(0, currentIndex + 1), item, ...items.slice(currentIndex + 1)]
+  return [...items, item]
+}
+
+// A native queue the UI has no display copy of: kept as it is (bare ids) so an insert never drops what native holds.
+// Only when native's current entry is the playing session.
+export function queueFromNativeForSession(native, session) {
+  const items = native?.items
+  const index = native?.currentIndex
+  if (!items?.length || !Number.isInteger(index) || index < 0 || index >= items.length) return null
+  const libraryItemId = session.localLibraryItem?.id || session.libraryItemId
+  const episodeId = session.localLibraryItem ? session.localEpisodeId || null : session.episodeId || null
+  if (items[index].libraryItemId !== libraryItemId || (items[index].episodeId || null) !== episodeId) return null
+  const entries = items.map((nativeItem, i) => (i === index ? sessionToQueueItem(session) : { libraryItemId: nativeItem.libraryItemId, episodeId: nativeItem.episodeId || null }))
+  return { sourceType: 'adhoc', sourceId: null, items: entries, currentIndex: index }
+}
+
+// Bridge calls to native never wait forever, so one stuck call cannot hold up every later queue edit.
+export function withTimeout(promise, ms = 8000, message = 'Queue request timed out') {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
 // Normalizes the three queue item shapes (session-synthesized, playlist-sourced with a
 // nested .libraryItem/.episode, series/collection-sourced with only .localLibraryItem)
 // into a consistent display shape for the queue UI.
@@ -224,5 +270,26 @@ export async function resolvePlaybackQueue(context, payload) {
   return {
     payload: { ...payload, ...queueItemPayload(items[currentIndex]) },
     queue: { sourceType: source.sourceType, sourceId: source.sourceId, items, currentIndex }
+  }
+}
+
+// The queue entry for a library item or one of its episodes, from whichever card or row shows it. Same identity rules as
+// the item's own menu: the server identity when the item is on the connected server, the local copy when there is one.
+// `isConnectedToServer` only matters for a downloaded item (isLocal): its server identity is usable only on that server.
+export function queueEntryForItem(libraryItem, episode = null, isConnectedToServer = true) {
+  const isLocal = !!libraryItem?.isLocal
+  const localLibraryItem = isLocal ? libraryItem : libraryItem?.localLibraryItem || null
+  const localEpisode = episode ? (isLocal ? episode : episode.localEpisode || null) : null
+  const serverLibraryItemId = !isLocal ? libraryItem?.id : isConnectedToServer ? libraryItem?.libraryItemId : null
+  const serverEpisodeId = !episode ? null : !isLocal ? episode.id : isConnectedToServer ? episode.serverEpisodeId : null
+  const metadata = libraryItem?.media?.metadata || {}
+  return {
+    libraryItemId: serverLibraryItemId || localLibraryItem?.id || null,
+    episodeId: episode ? serverEpisodeId || localEpisode?.id || null : null,
+    localLibraryItem,
+    localEpisode,
+    libraryItem: isLocal ? null : libraryItem,
+    displayTitle: episode?.title || metadata.title,
+    displayAuthor: metadata.authorName
   }
 }

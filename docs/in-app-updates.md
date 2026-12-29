@@ -164,7 +164,7 @@ no analytics.
   - `UpdateStateMachineTest`, `UpdatePolicyTest`, `UpdateStoreTest`;
   - `UpdateInstallerTest` (Robolectric): the session, the status intent and the manifest.
 - **JS:** `tests/updater.test.mjs` covers the view model and the wiring.
-- **Device tests:** debug build plus a fixture source (`C:\Users\Ben\AI\CLAUDE\dev-tools\updater\`):
+- **Device tests:** debug build plus a fixture source (`D:\Projects\ABS\dev-tools\updater\`):
   - `fixtures/build-fixtures.sh` builds a disposable test package `app.absplus.updaterfixture`, signed with disposable
     test keys. It is never signed with the release key.
   - `fixtures/server.js` stands in for the GitHub API and downloads on `127.0.0.1:18765` (`adb reverse tcp:18765`), with

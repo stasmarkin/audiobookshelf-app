@@ -7,14 +7,18 @@
       <p class="text-xs text-gray-200 truncate">{{ $getString('LabelByAuthor', [authorName]) }}</p>
       <p v-if="notAvailableOffline" class="not-offline-badge text-xs text-warning truncate">{{ $strings.LabelNotAvailableOffline }}</p>
     </div>
+    <button v-if="episode && episode.id" type="button" class="flex items-center justify-center w-12 min-w-12 h-12 rounded-full self-center" :aria-label="moreLabel" @click.stop.prevent="showMore">
+      <span class="material-symbols text-2xl" aria-hidden="true">more_vert</span>
+    </button>
   </div>
 </template>
 
 <script>
+import queueActions from '@/mixins/queueActions'
 import requiresServer from '@/mixins/requiresServer'
 
 export default {
-  mixins: [requiresServer],
+  mixins: [requiresServer, queueActions],
   props: {
     episode: {
       type: Object,
@@ -56,6 +60,9 @@ export default {
     title() {
       return this.episode?.title || 'No Title'
     },
+    moreLabel() {
+      return this.$getString('LabelMoreOptionsFor', [this.title])
+    },
     subtitle() {
       return this.mediaMetadata.title
     },
@@ -67,7 +74,12 @@ export default {
       return this.isNotAvailableOffline(this.libraryItem, this.localLibraryItem, this.episode?.id || null)
     }
   },
-  methods: {},
+  methods: {
+    // Play Next / Add to Queue / Add to Playlist for this episode
+    showMore() {
+      this.openQueueActions(this.libraryItem, this.episode)
+    }
+  },
   mounted() {}
 }
 </script>

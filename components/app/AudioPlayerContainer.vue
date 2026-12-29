@@ -5,6 +5,7 @@
     <modals-playback-speed-modal v-model="showPlaybackSpeedModal" :playback-rate.sync="playbackSpeed" @update:playbackRate="updatePlaybackSpeed" @change="changePlaybackSpeed" />
     <modals-sleep-timer-modal v-model="showSleepTimerModal" :current-time="sleepTimeRemaining" :sleep-timer-running="isSleepTimerRunning" :current-end-of-chapter-time="currentEndOfChapterTime" :is-auto="isAutoSleepTimer" @change="selectSleepTimeout" @cancel="cancelSleepTimer" @increase="increaseSleepTimer" @decrease="decreaseSleepTimer" />
     <modals-bookmarks-modal v-model="showBookmarksModal" :bookmarks="bookmarks" :current-time="currentTime" :library-item-id="bookmarkLibraryItemId" :server-config-id="bookmarkServerConfigId" :playback-rate="playbackSpeed" @select="selectBookmark" />
+    <modals-dialog v-model="showQueueActionsModal" :title="queueActionTitle" :items="queueActionItems" @action="queueActionSelected" />
     <modals-queue-modal v-model="showQueueModal" :queue="playbackQueue" @reorder="reorderQueue" @remove="removeFromQueue" />
   </div>
 </template>
@@ -13,7 +14,7 @@
 import { AbsAudioPlayer, AbsLogger } from '@/plugins/capacitor'
 import { Dialog } from '@capacitor/dialog'
 import CellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
-import { nativeQueueItems, nativeQueueMatches, queueDisplayFromNative, queueItemKeyOf, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem } from '@/utils/playbackQueue'
+import { insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, nativeQueueMatches, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemKeyOf, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, withTimeout } from '@/utils/playbackQueue'
 import { refocusDisplayTime, refocusServerAction, readRefocusHandled, writeRefocusHandled } from '@/utils/livePosition'
 
 export default {
@@ -29,6 +30,8 @@ export default {
       showBookmarksModal: false,
       showSleepTimerModal: false,
       showQueueModal: false,
+      showQueueActionsModal: false,
+      queueActionTarget: null,
       playbackSpeed: 1,
       currentTime: 0,
       isSleepTimerRunning: false,
@@ -79,6 +82,22 @@ export default {
     },
     playbackQueue() {
       return this.$store.state.playbackQueue
+    },
+    queueActionTitle() {
+      const entry = this.queueActionTarget?.entry
+      return entry ? entry.displayTitle || queueItemDisplay(entry).title : ''
+    },
+    queueActionItems() {
+      const items = [
+        { text: this.$strings.LabelPlayNext, value: 'playNext', icon: 'playlist_play' },
+        { text: this.$strings.LabelAddToQueue, value: 'queueAdd', icon: 'queue_music' }
+      ]
+      if (this.queueActionTarget?.playlistItem) {
+        // Adding writes to the server: offline the item stays visible, disabled and labeled
+        const offline = this.$store.getters.getIsServerOnline ? {} : { disabled: true, subtext: this.$strings.LabelRequiresServer }
+        items.push({ text: this.$strings.LabelAddToPlaylist, value: 'playlist', icon: 'playlist_add', ...offline })
+      }
+      return items
     }
   },
   watch: {
@@ -317,59 +336,116 @@ export default {
         console.error('Failed to read playback queue', error)
       }
     },
-    // Single choke point for reorder/remove/append so native is never written to with a stale index.
-    async mutateQueue(newItems) {
-      const queue = this.$store.state.playbackQueue
-      if (!queue || this.$platform !== 'android') return
-      try {
-        const native = await AbsAudioPlayer.getPlaylistQueue()
-        // A native auto-advance raced this edit - resync instead of writing over it.
-        if (native.currentIndex !== queue.currentIndex || native.items.length <= queue.currentIndex) {
-          await this.onPlaybackEnded()
-          this.$toast.error('Queue changed, try again')
-          return
-        }
-        await AbsAudioPlayer.setPlaylistQueue({ items: nativeQueueItems(newItems, this.nativeQueueServerConfigId()), currentIndex: queue.currentIndex })
-        this.$store.commit('setPlaybackQueue', { ...queue, items: newItems })
-      } catch (error) {
-        console.error('[AudioPlayerContainer] Failed to mutate playback queue', error)
-        this.$toast.error('Failed to update queue')
+    // Queue edits run one at a time. Each reads the native queue and the store when it starts, never when it was asked
+    // for, so two quick edits cannot both build on the same old queue and lose one. A failed edit settles the chain too.
+    runQueueMutation(task) {
+      const run = (this.queueMutationTail || Promise.resolve()).then(task)
+      this.queueMutationTail = run.catch(() => {})
+      return run
+    },
+    // The queue an insert builds on when the UI has none: what native holds for the playing session, else a new one
+    // made of the playing session alone. `synthesized` queues have nothing in native to compare with.
+    async queueForInsert(native, session) {
+      if (native?.items?.length) {
+        await this.restoreQueueDisplay(native, session, this.$store.state.playbackQueueGeneration, 'queue-action')
+        if (this.$store.state.playbackQueue) return { queue: this.$store.state.playbackQueue, synthesized: false }
+        const adopted = queueFromNativeForSession(native, session)
+        if (adopted) return { queue: adopted, synthesized: false }
       }
+      return { queue: { sourceType: 'adhoc', sourceId: null, items: [sessionToQueueItem(session)], currentIndex: 0 }, synthesized: true }
+    },
+    // Single choke point for reorder/remove/append/insert. `build(queue)` gets the queue as it is right now and returns
+    // the new item list, or null for no change. Native is never written with a stale index: if it advanced meanwhile the
+    // display is resynced and the edit is refused, or retried once when `retryOnAdvance` (inserts have no stale intent).
+    mutateQueue(build, { adoptSession = false, retryOnAdvance = false } = {}) {
+      return this.runQueueMutation(async () => {
+        if (this.$platform !== 'android') return false
+        try {
+          for (let attempt = 0; ; attempt++) {
+            const native = await withTimeout(AbsAudioPlayer.getPlaylistQueue(), this.queueBridgeTimeoutMs)
+            let queue = this.$store.state.playbackQueue
+            let synthesized = false
+            if (!queue && adoptSession && this.currentPlaybackSession) {
+              const base = await this.queueForInsert(native, this.currentPlaybackSession)
+              queue = base.queue
+              synthesized = base.synthesized
+            }
+            if (!queue) return false
+            // A native auto-advance raced this edit - resync instead of writing over it.
+            if (!synthesized && (native.currentIndex !== queue.currentIndex || native.items.length <= queue.currentIndex)) {
+              await this.onPlaybackEnded()
+              if (retryOnAdvance && attempt === 0) continue
+              this.$toast.error('Queue changed, try again')
+              return false
+            }
+            const newItems = build(queue)
+            if (!newItems) return false
+            await withTimeout(AbsAudioPlayer.setPlaylistQueue({ items: nativeQueueItems(newItems, this.nativeQueueServerConfigId()), currentIndex: queue.currentIndex }), this.queueBridgeTimeoutMs)
+            this.$store.commit('setPlaybackQueue', { ...queue, items: newItems })
+            return true
+          }
+        } catch (error) {
+          console.error('[AudioPlayerContainer] Failed to mutate playback queue', error)
+          this.$toast.error('Failed to update queue')
+          return false
+        }
+      })
     },
     reorderQueue(newUpcomingOrder) {
-      const queue = this.$store.state.playbackQueue
-      if (!queue) return
-      this.mutateQueue(queue.items.slice(0, queue.currentIndex + 1).concat(newUpcomingOrder))
+      return this.mutateQueue((queue) => queue.items.slice(0, queue.currentIndex + 1).concat(newUpcomingOrder))
     },
     removeFromQueue(item) {
-      const queue = this.$store.state.playbackQueue
-      if (!queue) return
       const key = queueItemKeyOf(item)
-      const newItems = queue.items.filter((queueItem, index) => index <= queue.currentIndex || queueItemKeyOf(queueItem) !== key)
-      this.mutateQueue(newItems)
+      return this.mutateQueue((queue) => queue.items.filter((queueItem, index) => index <= queue.currentIndex || queueItemKeyOf(queueItem) !== key))
     },
-    isAlreadyQueued(items, item) {
-      const key = queueItemKeyOf(item)
-      return items.some((queueItem) => queueItemKeyOf(queueItem) === key)
-    },
-    async addSingleItemToQueue(item) {
+    // Play Next ('next') and Add to Queue ('end') for one audiobook or episode. The playing item, its position, speed
+    // and session are never touched: only the queue list changes. With nothing playing the item is simply played.
+    async queueSingleItem(item, position) {
       if (!this.currentPlaybackSession) {
         // Nothing playing - a queue with nothing playing isn't a meaningful state, just play it.
-        this.$eventBus.$emit('play-item', item)
-        return
+        this.$eventBus.$emit('play-item', queueItemPayload(item))
+        return false
       }
-      const queue = this.$store.state.playbackQueue
-      if (!queue) {
-        const newQueue = { sourceType: 'adhoc', sourceId: null, items: [sessionToQueueItem(this.currentPlaybackSession), item], currentIndex: 0 }
-        if (this.$platform === 'android') await AbsAudioPlayer.setPlaylistQueue({ items: nativeQueueItems(newQueue.items, this.nativeQueueServerConfigId()), currentIndex: 0 })
-        this.$store.commit('setPlaybackQueue', newQueue)
-        return
+      const title = item.displayTitle || queueItemDisplay(item).title
+      let duplicate = false
+      const done = await this.mutateQueue(
+        (queue) => {
+          if (isPlayingOrUpcoming(queue.items, queue.currentIndex, item, this.currentPlaybackSession)) {
+            duplicate = true
+            return null
+          }
+          return insertQueueItem(queue.items, queue.currentIndex, item, position)
+        },
+        { adoptSession: true, retryOnAdvance: true }
+      )
+      if (done) this.$toast.success(this.$getString(position === 'next' ? 'MessageQueuePlayNext' : 'MessageQueueAddedToEnd', [title]))
+      else if (duplicate) this.$toast.info(this.$getString('MessageQueueAlreadyQueued', [title]))
+      return done
+    },
+    addSingleItemToQueue(item) {
+      return this.queueSingleItem(item, 'end')
+    },
+    playNextSingleItem(item) {
+      return this.queueSingleItem(item, 'next')
+    },
+    // The shared Play Next / Add to Queue / Add to Playlist menu for any row or card: { entry, playlistItem? }
+    showQueueActions(target) {
+      this.queueActionTarget = target
+      this.showQueueActionsModal = true
+    },
+    async queueActionSelected(action) {
+      const target = this.queueActionTarget
+      this.showQueueActionsModal = false
+      if (!target) return
+      if (action === 'playNext') this.playNextSingleItem(target.entry)
+      else if (action === 'queueAdd') this.addSingleItemToQueue(target.entry)
+      else if (action === 'playlist' && target.playlistItem && this.$store.getters.getIsServerOnline) {
+        // A function resolves the playlist item only when it is chosen (it may need the server)
+        const playlistItem = typeof target.playlistItem === 'function' ? await target.playlistItem() : target.playlistItem
+        if (!playlistItem) return
+        this.$store.commit('globals/setSelectedPlaylistItems', [playlistItem])
+        this.$store.commit('globals/setShowPlaylistsAddCreateModal', true)
       }
-      if (this.isAlreadyQueued(queue.items, item)) {
-        this.$toast.info('Already in queue')
-        return
-      }
-      this.mutateQueue([...queue.items, item])
     },
     async addQueueSourceToQueue(source) {
       if (!this.currentPlaybackSession) {
@@ -384,13 +460,15 @@ export default {
           this.$toast.info('Nothing new to add to the queue')
           return
         }
-        if (!queue) {
-          const newQueue = { sourceType: 'adhoc', sourceId: null, items: [...existingItems, ...appendItems], currentIndex: 0 }
-          if (this.$platform === 'android') await AbsAudioPlayer.setPlaylistQueue({ items: nativeQueueItems(newQueue.items, this.nativeQueueServerConfigId()), currentIndex: 0 })
-          this.$store.commit('setPlaybackQueue', newQueue)
-          return
-        }
-        this.mutateQueue([...queue.items, ...appendItems])
+        // Dedupe again against the queue as it is when this edit runs: other edits may have come in meanwhile
+        await this.mutateQueue(
+          (current) => {
+            const have = new Set(current.items.flatMap(queueEntryKeys))
+            const fresh = appendItems.filter((item) => !queueEntryKeys(item).some((key) => have.has(key)))
+            return fresh.length ? [...current.items, ...fresh] : null
+          },
+          { adoptSession: true, retryOnAdvance: true }
+        )
       } catch (error) {
         console.error('[AudioPlayerContainer] Failed to add source to queue', error)
         this.$toast.error(error.message || 'Failed to add to queue')
@@ -741,6 +819,8 @@ export default {
     this.$eventBus.$on('socket-reconnected', this.socketReconnected)
     this.$eventBus.$on('playback-ended', this.onPlaybackEnded)
     this.$eventBus.$on('add-to-queue', this.addSingleItemToQueue)
+    this.$eventBus.$on('play-next', this.playNextSingleItem)
+    this.$eventBus.$on('show-queue-actions', this.showQueueActions)
     this.$eventBus.$on('add-queue-source-to-queue', this.addQueueSourceToQueue)
   },
   beforeDestroy() {
@@ -761,6 +841,8 @@ export default {
     this.$eventBus.$off('socket-reconnected', this.socketReconnected)
     this.$eventBus.$off('playback-ended', this.onPlaybackEnded)
     this.$eventBus.$off('add-to-queue', this.addSingleItemToQueue)
+    this.$eventBus.$off('play-next', this.playNextSingleItem)
+    this.$eventBus.$off('show-queue-actions', this.showQueueActions)
     this.$eventBus.$off('add-queue-source-to-queue', this.addQueueSourceToQueue)
     this.$eventBus.$off('native-playback-reattached', this.nativePlaybackReattached)
     this.$eventBus.$off('native-playback-session', this.nativePlaybackSessionPrepared)

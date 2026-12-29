@@ -6,7 +6,7 @@ import vm from 'node:vm'
 const helperSource = await readFile(new URL('../utils/playbackQueue.js', import.meta.url), 'utf8')
 const helpers = await import(`data:text/javascript;base64,${Buffer.from(helperSource).toString('base64')}`)
 const queueItemPayloadOf = helpers.queueItemPayload
-const { buildQueueSourceItems, downloadedBookItems, fetchSeriesBooks, nativeQueueItems, queueItemDisplay, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem } = helpers
+const { buildQueueSourceItems, downloadedBookItems, fetchSeriesBooks, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueEntryForItem, queueItemDisplay, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem } = helpers
 
 const book = (id) => ({ id, mediaType: 'book', media: { numTracks: 1 } })
 // Queue entry as the Play controls build it: server identity plus the local copy when one is complete.
@@ -296,8 +296,15 @@ async function container(native) {
     },
     info: (message) => {
       ctx.info = message
+    },
+    success: (message) => {
+      ctx.success = message
     }
   }
+  ctx.$strings = { LabelPlayNext: 'Play Next', LabelAddToQueue: 'Add to Queue', LabelAddToPlaylist: 'Add to Playlist' }
+  ctx.$getString = (key, args = []) => `${key}:${args.join(',')}`
+  ctx.emitted = []
+  ctx.$eventBus = { $emit: (name, payload) => ctx.emitted.push([name, payload]) }
   ctx.$refs = {}
   ctx.$store.getters.getIsMediaStreaming = () => false
   Object.assign(ctx, sandbox.component.data())
@@ -489,7 +496,7 @@ test('reordering keeps the played prefix and current item fixed', async () => {
 
 test('adding to the queue while nothing is queued synthesizes one from the playing session', async () => {
   const writes = []
-  const ctx = await container({ setPlaylistQueue: async (queue) => writes.push(queue) })
+  const ctx = await container({ getPlaylistQueue: async () => ({ items: [], currentIndex: -1 }), setPlaylistQueue: async (queue) => writes.push(queue) })
   ctx.currentPlaybackSession = { libraryItemId: 'p', episodeId: null, localLibraryItem: { id: 'local_p' }, displayTitle: 'Playing' }
   await ctx.addSingleItemToQueue(queueEntry('n', 'local_device_n'))
   assert.deepEqual(plain(writes[0]), {
@@ -559,4 +566,226 @@ test('Vuex queue mutations persist the display copy and getters expose current/u
   )
   assert.equal(getters.getPlaybackQueueCurrentItem(s), null)
   assert.deepEqual(plain(getters.getPlaybackQueueUpcomingItems(s)), [])
+})
+
+// --- Play Next / Add to Queue (single audiobook or episode) ---
+
+const episodeEntry = (podcastId, episodeId, localEpisodeId = null) => ({
+  libraryItemId: podcastId,
+  episodeId,
+  localLibraryItem: localEpisodeId ? { id: `local_${podcastId}` } : null,
+  localEpisode: localEpisodeId ? { id: localEpisodeId } : null,
+  displayTitle: `Episode ${episodeId}`
+})
+// A native queue that stores what the UI writes, as the real bridge does
+function liveNative(items, currentIndex, { failWrites = 0 } = {}) {
+  const state = { items: nativeQueueItems(items), currentIndex, writes: [], failWrites }
+  state.bridge = {
+    getPlaylistQueue: async () => ({ items: state.items.map((item) => ({ ...item })), currentIndex: state.currentIndex }),
+    setPlaylistQueue: async (queue) => {
+      if (state.failWrites > 0) {
+        state.failWrites--
+        throw new Error('bridge failed')
+      }
+      state.writes.push(plain(queue))
+      state.items = queue.items
+      state.currentIndex = queue.currentIndex
+    }
+  }
+  return state
+}
+// A playing queue of audiobooks b0..b4 with b2 current; the UI and native agree
+async function playingQueue(nativeOptions = {}) {
+  const items = ['b0', 'b1', 'b2', 'b3', 'b4'].map((id) => queueEntry(id))
+  const native = liveNative(items, 2, nativeOptions)
+  const ctx = await container(native.bridge)
+  ctx.$store.state.playbackQueue = { sourceType: 'series', sourceId: 's', items, currentIndex: 2 }
+  ctx.currentPlaybackSession = { libraryItemId: 'b2', episodeId: null, localLibraryItem: null, displayTitle: 'b2' }
+  return { ctx, native, items }
+}
+const ids = (list) => list.map((item) => (item.episodeId ? `${item.libraryItemId}/${item.episodeId}` : item.libraryItemId))
+
+test('Play Next goes right after the current item and nothing else moves', async () => {
+  const { ctx, native } = await playingQueue()
+  assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1')), true)
+  assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'b2', 'podA/e1', 'b3', 'b4'])
+  assert.equal(native.writes[0].currentIndex, 2, 'the current item and its index are untouched')
+  assert.deepEqual(ids(ctx.$store.state.playbackQueue.items), ['b0', 'b1', 'b2', 'podA/e1', 'b3', 'b4'])
+  assert.equal(ctx.success, 'MessageQueuePlayNext:Episode e1')
+})
+
+test('Add to Queue appends after the last item and keeps the order', async () => {
+  const { ctx, native } = await playingQueue()
+  assert.equal(await ctx.addSingleItemToQueue(queueEntry('book-x')), true)
+  assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'b2', 'b3', 'b4', 'book-x'])
+  assert.equal(native.writes[0].currentIndex, 2)
+  assert.match(ctx.success, /^MessageQueueAddedToEnd:/)
+})
+
+test('episodes of different podcasts queue next to an audiobook, each by its own episode identity', async () => {
+  const { ctx, native } = await playingQueue()
+  await ctx.playNextSingleItem(episodeEntry('podA', 'e1'))
+  await ctx.addSingleItemToQueue(episodeEntry('podB', 'e9'))
+  await ctx.addSingleItemToQueue(episodeEntry('podA', 'e2'))
+  assert.deepEqual(ids(native.items), ['b0', 'b1', 'b2', 'podA/e1', 'b3', 'b4', 'podB/e9', 'podA/e2'])
+  // The same podcast with another episode is another item, not a duplicate
+  assert.equal(ctx.info, undefined)
+})
+
+test('an item already waiting, or playing, is refused with a message and nothing is written', async () => {
+  const { ctx, native } = await playingQueue()
+  assert.equal(await ctx.addSingleItemToQueue(queueEntry('b4')), false, 'already upcoming')
+  assert.match(ctx.info, /^MessageQueueAlreadyQueued:/)
+  ctx.info = undefined
+  assert.equal(await ctx.playNextSingleItem(queueEntry('b2')), false, 'the item that is playing')
+  assert.match(ctx.info, /^MessageQueueAlreadyQueued:/)
+  assert.equal(native.writes.length, 0)
+})
+
+test('something played earlier in the same queue can be queued again', async () => {
+  const { ctx, native } = await playingQueue()
+  assert.equal(await ctx.playNextSingleItem(queueEntry('b0')), true)
+  assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'b2', 'b0', 'b3', 'b4'])
+})
+
+test('a downloaded episode and its streamed original are one queue item', async () => {
+  const { ctx, native } = await playingQueue()
+  assert.equal(await ctx.addSingleItemToQueue(episodeEntry('podA', 'e1', 'local_ep1')), true)
+  assert.deepEqual(plain(native.writes[0].items.at(-1)), { libraryItemId: 'local_podA', episodeId: 'local_ep1' }, 'queued by its device ids, so it plays offline')
+  assert.equal(await ctx.addSingleItemToQueue(episodeEntry('podA', 'e1')), false, 'the streamed twin is a duplicate')
+  assert.equal(native.writes.length, 1)
+})
+
+test('two quick queue actions both survive: each builds on the queue the other left', async () => {
+  const { ctx, native } = await playingQueue()
+  const first = ctx.playNextSingleItem(episodeEntry('podA', 'e1'))
+  const second = ctx.addSingleItemToQueue(episodeEntry('podB', 'e2'))
+  const third = ctx.playNextSingleItem(episodeEntry('podC', 'e3'))
+  await Promise.all([first, second, third])
+  assert.deepEqual(ids(native.items), ['b0', 'b1', 'b2', 'podC/e3', 'podA/e1', 'b3', 'b4', 'podB/e2'])
+  assert.equal(native.writes.length, 3)
+  assert.deepEqual(ids(ctx.$store.state.playbackQueue.items), ids(native.items.map((item) => ({ ...item }))), 'the display matches native')
+})
+
+test('a queue action that races a native auto-advance is retried on the advanced queue', async () => {
+  const { ctx, native } = await playingQueue()
+  native.currentIndex = 3 // native advanced to b3 while the UI still shows b2
+  ctx.currentPlaybackSession = { libraryItemId: 'b3', episodeId: null, localLibraryItem: null, displayTitle: 'b3' }
+  assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1')), true)
+  assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'b2', 'b3', 'podA/e1', 'b4'])
+  assert.equal(native.writes[0].currentIndex, 3, 'native keeps its own index')
+  assert.equal(ctx.error, undefined)
+})
+
+test('edits made together with a native auto-advance never write a stale index, and a refused edit asks to retry', async () => {
+  const { ctx, native } = await playingQueue()
+  native.bridge.getPlaylistQueue = async () => ({ items: native.items, currentIndex: ++native.currentIndex })
+  assert.equal(await ctx.removeFromQueue(queueEntry('b4')), false)
+  assert.equal(ctx.error, 'Queue changed, try again')
+  assert.equal(native.writes.length, 0)
+})
+
+test('a failed queue edit reports the failure and does not block the edits after it', async () => {
+  const { ctx, native } = await playingQueue({ failWrites: 1 })
+  const failed = ctx.addSingleItemToQueue(episodeEntry('podA', 'e1'))
+  const next = ctx.addSingleItemToQueue(episodeEntry('podB', 'e2'))
+  assert.equal(await failed, false)
+  assert.equal(ctx.error, 'Failed to update queue')
+  assert.equal(await next, true)
+  assert.deepEqual(ids(native.items), ['b0', 'b1', 'b2', 'b3', 'b4', 'podB/e2'])
+  assert.deepEqual(ids(ctx.$store.state.playbackQueue.items), ids(native.items), 'the failed edit left the display as it was')
+})
+
+test('a native call that never answers is abandoned, so later queue edits are not held up', async () => {
+  await assert.rejects(withTimeout(new Promise(() => {}), 20, 'stuck'), /stuck/)
+  const { ctx, native } = await playingQueue()
+  ctx.queueBridgeTimeoutMs = 30
+  let reads = 0
+  const real = native.bridge.getPlaylistQueue
+  native.bridge.getPlaylistQueue = () => (reads++ === 0 ? new Promise(() => {}) : real())
+  const hung = ctx.addSingleItemToQueue(episodeEntry('podA', 'e1'))
+  const next = ctx.addSingleItemToQueue(episodeEntry('podB', 'e2'))
+  assert.equal(await hung, false)
+  assert.equal(ctx.error, 'Failed to update queue')
+  assert.equal(await next, true)
+  assert.deepEqual(ids(native.items), ['b0', 'b1', 'b2', 'b3', 'b4', 'podB/e2'])
+})
+
+test('with nothing playing, Play Next and Add to Queue just play the item and write no queue', async () => {
+  const writes = []
+  const ctx = await container({ setPlaylistQueue: async (queue) => writes.push(queue) })
+  assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1', 'local_ep1')), false)
+  assert.equal(await ctx.addSingleItemToQueue(queueEntry('book-x')), false)
+  assert.equal(writes.length, 0)
+  assert.equal(ctx.emitted.length, 2)
+  assert.deepEqual(plain(ctx.emitted[0]), ['play-item', { libraryItemId: 'local_podA', episodeId: 'local_ep1', serverLibraryItemId: 'podA', serverEpisodeId: 'e1' }], 'a downloaded episode plays from the device')
+  assert.equal(ctx.emitted[1][0], 'play-item')
+})
+
+test('with a queue the UI has no copy of, a queue action keeps what native holds', async () => {
+  const native = liveNative(
+    ['b0', 'b1', 'b2'].map((id) => queueEntry(id)),
+    1
+  )
+  const ctx = await container(native.bridge)
+  ctx.currentPlaybackSession = { libraryItemId: 'b1', episodeId: null, localLibraryItem: null, displayTitle: 'b1' }
+  assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1')), true)
+  assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'podA/e1', 'b2'])
+  assert.equal(native.writes[0].currentIndex, 1)
+})
+
+test('the queue entry for an item or episode follows the same identity rules as its menu', () => {
+  const server = { id: 'pod1', mediaType: 'podcast', media: { metadata: { title: 'Pod', authorName: 'Ann' } }, localLibraryItem: { id: 'local_pod1' } }
+  const entryA = queueEntryForItem(server, { id: 'ep1', title: 'One', localEpisode: { id: 'local_ep1' } })
+  assert.deepEqual(plain({ ...entryA, libraryItem: undefined }), { libraryItemId: 'pod1', episodeId: 'ep1', localLibraryItem: { id: 'local_pod1' }, localEpisode: { id: 'local_ep1' }, displayTitle: 'One', displayAuthor: 'Ann' })
+  const streamed = queueEntryForItem({ id: 'b1', mediaType: 'book', media: { metadata: { title: 'Book' } } })
+  assert.equal(streamed.libraryItemId, 'b1')
+  assert.equal(streamed.episodeId, null)
+  const downloaded = { id: 'local_b1', isLocal: true, libraryItemId: 'b1', serverAddress: 'https://s', mediaType: 'book', media: { metadata: { title: 'Book' } } }
+  assert.equal(queueEntryForItem(downloaded, null, true).libraryItemId, 'b1', 'on its own server the server identity is kept')
+  assert.equal(queueEntryForItem(downloaded, null, false).libraryItemId, 'local_b1', 'away from it only the device copy can be queued')
+  assert.deepEqual(nativeQueueItems([queueEntryForItem(downloaded, null, false)]), [{ libraryItemId: 'local_b1', episodeId: null }])
+})
+
+test('every surface sends Play Next and Add to Queue through the shared events and has labeled controls', async () => {
+  const read = async (path) => (await readFile(new URL(path, import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
+  const container = await read('../components/app/AudioPlayerContainer.vue')
+  assert.match(container, /\$eventBus\.\$on\('add-to-queue', this\.addSingleItemToQueue\)/)
+  assert.match(container, /\$eventBus\.\$on\('play-next', this\.playNextSingleItem\)/)
+  assert.match(container, /\$eventBus\.\$on\('show-queue-actions', this\.showQueueActions\)/)
+  assert.match(container, /\$eventBus\.\$off\('play-next', this\.playNextSingleItem\)/)
+  assert.match(container, /<modals-dialog v-model="showQueueActionsModal"/)
+  const strings = JSON.parse(await read('../strings/en-us.json'))
+  for (const key of ['LabelPlayNext', 'LabelAddToQueue', 'LabelAddToPlaylist', 'LabelMore', 'MessageQueuePlayNext', 'MessageQueueAddedToEnd', 'MessageQueueAlreadyQueued']) assert.ok(strings[key], key)
+  assert.equal(JSON.stringify(Object.keys(strings)), JSON.stringify(Object.keys(strings).slice().sort()), 'en-us stays alphabetized')
+  // Rows, cards and search results open the shared menu with a labeled, keyboard-reachable button (no long press)
+  // Accessibility of the new controls: a real button (keyboard and TalkBack reach it), a 48 px touch target, a name that says
+  // which item it is for, a decorative icon, and a click that stops here so the card, row or link behind it never fires
+  const controls = ['../components/tables/podcast/EpisodeRow.vue', '../components/tables/podcast/LatestEpisodeRow.vue', '../components/tables/collection/BookTableRow.vue', '../components/cards/ItemSearchCard.vue', '../components/cards/EpisodeSearchCard.vue', '../components/cards/LazyBookCard.vue']
+  for (const path of controls) {
+    const source = await read(path)
+    const found = source.match(/<button[^>]*@click\.stop(?:\.prevent)?="(?:showMore|showQueueMenu)"[^>]*>[\s\S]*?<\/button>/)
+    assert.ok(found, `${path} has the menu button`)
+    const button = found[0]
+    const open = button.slice(0, button.indexOf('>', button.indexOf('@click')) + 1)
+    assert.ok((/\bw-12\b/.test(open) && /\bh-12\b/.test(open)) || (/width: '48px'/.test(open) && /height: '48px'/.test(open)), `${path}: 48 px touch target`)
+    assert.match(open, /:aria-label="(?:\$getString\('LabelMoreOptionsFor'|moreLabel|queueButtonLabel)/, `${path}: names its item`)
+    if (!/\$getString/.test(open)) assert.match(source, /(?:moreLabel|queueButtonLabel)\(\) \{\s*return this\.\$getString\('LabelMoreOptionsFor'/, `${path}: label computed`)
+    assert.match(button, /aria-hidden="true"/, `${path}: decorative icon`)
+    assert.match(button, /more_vert/, path)
+  }
+  assert.match(await read('../components/cards/LazyBookCard.vue'), /group-focus-visible:ring-2/, 'the card control shows keyboard focus on its visible circle')
+  for (const path of ['../components/tables/podcast/EpisodeRow.vue', '../components/tables/podcast/LatestEpisodeRow.vue']) assert.doesNotMatch(await read(path), /addToPlaylist/, `${path} has one menu, not a second playlist button`)
+  assert.match(await read('../components/tables/podcast/EpisodesTable.vue'), /@showMore="showEpisodeMenu"/)
+  assert.match(await read('../pages/bookshelf/latest.vue'), /@showMore="showEpisodeMenu"/)
+  // The item and episode menus, and the playlist rows through the item menu, offer both actions
+  const itemMenu = await read('../components/modals/ItemMoreMenuModal.vue')
+  assert.match(itemMenu, /value: 'playNext'/)
+  assert.match(itemMenu, /\$emit\('play-next', this\.queueEntry\)/)
+  assert.match(itemMenu, /\$emit\('add-to-queue', this\.queueEntry\)/)
+  const episodePage = await read('../pages/item/_id/_episode/index.vue')
+  assert.match(episodePage, /\$emit\('play-next', this\.queueEntry\)/)
+  assert.match(episodePage, /\$emit\('add-to-queue', this\.queueEntry\)/)
+  // A podcast series is not an episode: the series cards and the series-level menu never queue
+  assert.doesNotMatch(await read('../components/cards/LazySeriesCard.vue'), /show-queue-actions/)
 })

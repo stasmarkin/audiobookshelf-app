@@ -48,7 +48,7 @@ Use the first level that is sufficient:
    - an emulator-specific problem;
    - an explicit user request.
 
-   Start it only with `~/.android/emu-tools/start-emulator.sh`:
+   Start it only with `D:\Projects\ABS\android\emu-tools\start-emulator.sh`:
 
    - headless by default; `--window` for visual work, minimized without taking focus as soon as it appears;
    - Below Normal priority for its own processes only;
@@ -57,7 +57,7 @@ Use the first level that is sufficient:
 
    Reuse it across tests rather than restarting it. Stop it with `stop-emulator.sh`, which stops only the emulator this session started and verifies cleanup.
 
-The Galaxy S26 Ultra is the user's final acceptance device: never send ADB commands to it. Machine-specific tooling and its README live outside the repository in `C:\Users\Ben\AI\CLAUDE\dev-tools\android-test\`.
+The Galaxy S26 Ultra is the user's final acceptance device: never send ADB commands to it. Machine-specific tooling and its README live outside the repository in `D:\Projects\ABS\dev-tools\android-test\`.
 
 ## Architecture
 

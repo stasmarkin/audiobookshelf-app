@@ -85,6 +85,14 @@
       <span class="material-symbols" :style="{ fontSize: sizeMultiplier * 1.5 + 'rem' }">rss_feed</span>
     </div>
 
+    <!-- More: Play Next / Add to Queue / Add to Playlist, for one audiobook or one episode (not series, collapsed series or podcasts) -->
+    <button v-if="showQueueButton" type="button" class="group absolute top-0 left-0 z-20 flex items-start justify-start text-white" :style="{ width: '48px', height: '48px', padding: 0.25 * sizeMultiplier + 'rem' }" :aria-label="queueButtonLabel" @click.stop.prevent="showQueueMenu">
+      <!-- The touch target is 48px; the visible circle keeps its size -->
+      <span class="flex items-center justify-center rounded-full bg-black/60 group-focus-visible:ring-2 group-focus-visible:ring-white" aria-hidden="true" :style="{ width: 2 * sizeMultiplier + 'rem', height: 2 * sizeMultiplier + 'rem' }">
+        <span class="material-symbols" :style="{ fontSize: 1.375 * sizeMultiplier + 'rem' }">more_vert</span>
+      </span>
+    </button>
+
     <!-- Series sequence -->
     <div v-if="seriesSequence && showSequence && !isSelectionMode" class="absolute rounded-lg bg-black/90 text-white box-shadow-md z-10" :style="{ top: 0.375 * sizeMultiplier + 'rem', right: 0.375 * sizeMultiplier + 'rem', padding: `${0.1 * sizeMultiplier}rem ${0.25 * sizeMultiplier}rem` }">
       <p :style="{ fontSize: sizeMultiplier * 0.8 + 'rem' }">#{{ seriesSequence }}</p>
@@ -111,6 +119,8 @@
 
 <script>
 import { Capacitor } from '@capacitor/core'
+import { queueEntryForItem } from '@/utils/playbackQueue'
+import { isCopyOfActiveServer } from '@/utils/progressTarget'
 import requiresServer from '@/mixins/requiresServer'
 
 export default {
@@ -416,6 +426,14 @@ export default {
       if (this.booksInSeries) return null
       return this._libraryItem.rssFeed || null
     },
+    queueButtonLabel() {
+      return this.$getString('LabelMoreOptionsFor', [this.displayTitle])
+    },
+    // One playable audiobook or one episode: the only cards that can name exactly what to queue
+    showQueueButton() {
+      if (this.isSelectionMode || this.collapsedSeries || this.isMissing || this.isInvalid) return false
+      return !!this.recentEpisode || (!this.isPodcast && !!this.numTracks)
+    },
     showPlayButton() {
       return !!this.queueSource && !this.collapsedSeries && !this.isPodcast && !this.isMissing && !this.isInvalid && !!this.numTracks && !this.notAvailableOffline
     },
@@ -468,6 +486,18 @@ export default {
     setLocalLibraryItem(localLibraryItem) {
       // Server books may have a local library item
       this.localLibraryItem = localLibraryItem?.isInvalid ? null : localLibraryItem
+    },
+    // Play Next / Add to Queue / Add to Playlist for this card, in the player's shared menu
+    async showQueueMenu() {
+      await this.$hapticsImpact()
+      const eventBus = this.$eventBus || this.$nuxt.$eventBus
+      const base = this._libraryItem
+      const libraryItem = this.isLocal ? base : { ...base, localLibraryItem: this.localLibraryItem }
+      const episode = this.recentEpisode ? { ...this.recentEpisode, localEpisode: this.localEpisode } : null
+      const connected = !this.isLocal || isCopyOfActiveServer(base, this.store.state.activeServerConfigId)
+      const entry = queueEntryForItem(libraryItem, episode, connected)
+      if (!entry.libraryItemId) return
+      eventBus.$emit('show-queue-actions', { entry, playlistItem: this.isLocal ? null : { libraryItem: base, episode: this.recentEpisode || undefined } })
     },
     async play() {
       if (this.playerIsStartingPlayback || !this.queueSource) return

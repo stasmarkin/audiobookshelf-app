@@ -162,7 +162,8 @@ class DownloadItemManager(
    */
   @Synchronized
   fun waitingReason(item: DownloadItem): String? {
-    if (item.id in awaitingStorage) return "sdCard"
+    // Only an SD card has a label of its own; a device folder shows as finishing until its access is back
+    if (item.id in awaitingStorage) return if (item.isAppStorage) "sdCard" else null
     val waiting = item.downloadItemParts.any {
       !it.moved && !it.completed && !it.failed && !it.isMoving && it !in currentDownloadItemParts
     }
@@ -224,8 +225,11 @@ class DownloadItemManager(
         return@forEach
       }
       val volumeMissing = storageUnavailable(item)
+      // Nor are the files of a device folder whose grant is gone or whose provider can't be reached right now: not being
+      // able to look says nothing about them, and resetting the part would download it again next to the original
+      val storageHeld = volumeMissing || folderUnreachable(item)
       // Files on a missing SD card are not gone, so they must not be reset as missing
-      item.downloadItemParts.filter { it.moved && !volumeMissing }.forEach { part ->
+      item.downloadItemParts.filter { it.moved && !storageHeld }.forEach { part ->
         if (!finalizedFileExists(part)) {
           AbsLogger.error(tag, "Finalized file is missing; resetting ${part.filename}")
           part.moved = false
@@ -235,12 +239,12 @@ class DownloadItemManager(
           part.reusedExistingFile = false
         }
       }
-      if (item.isDownloadFinished && volumeMissing) {
-        // Scanning now would find no files and drop the item, orphaning its files on the card
+      if (item.isDownloadFinished && storageHeld) {
+        // Scanning now would find no files and drop the item, orphaning its files on the card or in the folder
         awaitingStorage.add(item.id)
         downloadItemQueue.add(item)
         clientEventEmitter.onDownloadItem(item)
-        AbsLogger.info(tag, "Download ${item.id} is complete; finalizing waits for the SD card")
+        AbsLogger.info(tag, "Download ${item.id} is complete; finalizing waits for ${if (volumeMissing) "the SD card" else "access to its device folder"}")
         return@forEach
       }
       if (item.isDownloadFinished) {
@@ -550,6 +554,12 @@ class DownloadItemManager(
   private fun storageUnavailable(item: DownloadItem): Boolean =
           item.isAppStorage && !AppStorage.isAvailable(item.localFolder, volumes)
 
+  /** The item is in a device folder the app can't reach now: the grant is missing, the provider doesn't answer or the storage is out. */
+  private fun folderUnreachable(item: DownloadItem): Boolean = !item.isAppStorage && !hasFolderAccess(item)
+
+  /** The item's finished files can't be looked at now, so their absence proves nothing: wait instead of resetting or dropping. */
+  private fun storageHeld(item: DownloadItem): Boolean = storageUnavailable(item) || folderUnreachable(item)
+
   /** Whether a saved local item already uses this part's finished file. */
   private fun isUsedByLocalItem(part: DownloadItemPart): Boolean =
           DeviceManager.dbManager.getLocalLibraryItems().any { local ->
@@ -579,7 +589,7 @@ class DownloadItemManager(
     downloadItemQueue.toList().sortedBy { autoGate.isAuto(it) }.forEach { item ->
       // Picks up a finalization that waited for the SD card to come back
       if (item.id in awaitingStorage) {
-        if (!storageUnavailable(item)) {
+        if (!storageHeld(item)) {
           awaitingStorage.remove(item.id)
           checkDownloadItemFinished(item)
         }
@@ -1071,9 +1081,9 @@ class DownloadItemManager(
         synchronized(scanLock) {
           var incomplete = false
           folderScanner.scanDownloadItem(item, onIncomplete = { incomplete = true }) { scanResult ->
-            if (DownloadFinalizationPolicy.waitInsteadOfDropping(scanResult?.localLibraryItem != null, storageUnavailable(item), incomplete)) {
+            if (DownloadFinalizationPolicy.waitInsteadOfDropping(scanResult?.localLibraryItem != null, storageHeld(item), incomplete)) {
               waitForCard = true
-              AbsLogger.info(tag, "Download ${item.id} is complete; finalizing waits for the SD card")
+              AbsLogger.info(tag, "Download ${item.id} is complete; finalizing waits for its storage")
               return@scanDownloadItem
             }
             // Before the item leaves the queue (which protects it): progress copied from the server with the files predates this

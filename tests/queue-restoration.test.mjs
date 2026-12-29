@@ -78,7 +78,7 @@ function uiInstance(prefs, native = {}) {
       storeSandbox.mutations[name].call({ $localStore: prefs.localStore }, state, payload)
     }
   }
-  const ctx = { $platform: 'android', $store: store, $localStore: prefs.localStore, $diag: { debug: () => {} }, $toast: { error: (m) => (ctx.error = m), info: () => {} }, $refs: {}, $encode: (v) => v }
+  const ctx = { $platform: 'android', $store: store, $localStore: prefs.localStore, $diag: { debug: () => {} }, $toast: { error: (m) => (ctx.error = m), info: (m) => (ctx.info = m), success: (m) => (ctx.success = m) }, $strings: {}, $getString: (key, args = []) => `${key}:${args.join(',')}`, $eventBus: { $emit: () => {} }, $refs: {}, $encode: (v) => v }
   // Library metadata and the network are not available: restoring the display must not need them
   ctx.$nativeHttp = { get: async () => assert.fail('the Up Next restore must not fetch library data') }
   ctx.$db = { getLocalLibraryItems: async () => assert.fail('the Up Next restore must not read the library') }
@@ -378,4 +378,139 @@ test('every queue set and clear bumps the store generation', () => {
   storeSandbox.mutations.setPlaybackQueue.call(ctx, state, savedSeriesQueue())
   storeSandbox.mutations.clearPlaybackQueue.call(ctx, state)
   assert.equal(state.playbackQueueGeneration, 2)
+})
+
+// --- Play Next / Add to Queue survive a restart ---
+
+test('an item queued with Play Next is persisted and shows in Up Next after the WebView is recreated', async () => {
+  const prefs = playedSeriesYesterday()
+  const native = { items: nativeQueueItems(series13), currentIndex: 3, writes: [] }
+  const bridge = {
+    getPlaylistQueue: async () => ({ items: native.items.map((item) => ({ ...item })), currentIndex: native.currentIndex }),
+    setPlaylistQueue: async (queue) => {
+      native.items = queue.items
+      native.currentIndex = queue.currentIndex
+    }
+  }
+  const first = uiInstance(prefs, bridge)
+  first.$store.commit('setPlaybackQueue', savedSeriesQueue())
+  first.currentPlaybackSession = sessionFor(series13[3])
+  const episode = { libraryItemId: 'podX', episodeId: 'e7', localLibraryItem: null, displayTitle: 'Episode seven' }
+  assert.equal(await first.playNextSingleItem(episode), true)
+  assert.equal(native.items.length, 14)
+  assert.deepEqual(plain(native.items[4]), { libraryItemId: 'podX', episodeId: 'e7' })
+  assert.equal(native.currentIndex, 3)
+  assert.equal(first.$store.state.playbackQueue.items[4].displayTitle, 'Episode seven')
+  assert.equal(JSON.parse(prefs.data.playbackQueue).items[4].displayTitle, 'Episode seven', 'the display copy was saved with the insert')
+
+  // The WebView is recreated: a new store and container read the same Preferences and the same native queue
+  const second = uiInstance(prefs, bridge)
+  await nativeSessionArrives(second, sessionFor(series13[3]))
+  assert.equal(second.$store.state.playbackQueue.currentIndex, 3)
+  assert.equal(second.$store.state.playbackQueue.items.length, 14)
+  assert.equal(second.$store.state.playbackQueue.items[4].displayTitle, 'Episode seven')
+  assert.equal(second.$store.getters.upcoming[0].libraryItemId, 'podX', 'it is the next item up')
+})
+
+test('a queue action changes only the queue: the playing session and the player stay as they are', async () => {
+  const prefs = playedSeriesYesterday()
+  const calls = []
+  const bridge = new Proxy(
+    {
+      getPlaylistQueue: async () => ({ items: nativeQueueItems(series13), currentIndex: 3 }),
+      setPlaylistQueue: async () => calls.push('setPlaylistQueue')
+    },
+    { get: (target, name) => target[name] || (async () => calls.push(String(name))) }
+  )
+  const ui = uiInstance(prefs, bridge)
+  ui.$store.commit('setPlaybackQueue', savedSeriesQueue())
+  const session = sessionFor(series13[3])
+  ui.currentPlaybackSession = session
+  await ui.addSingleItemToQueue({ libraryItemId: 'podY', episodeId: 'e1', localLibraryItem: null, displayTitle: 'Y' })
+  assert.deepEqual(calls, ['setPlaylistQueue'], 'no prepare, play, pause, seek or close')
+  assert.equal(ui.currentPlaybackSession, session)
+})
+
+// --- Account isolation: the queue never outlives a sign-out ---
+
+async function userStore(AbsAudioPlayer) {
+  const source = (await read('../store/user.js')).replace(/^import .*\n/gm, '').replace(/^export const (\w+) =/gm, 'exports.$1 =')
+  const exports = {}
+  new Function('exports', 'AbsLogger', 'AbsAudioPlayer', source)(exports, { info: async () => {} }, AbsAudioPlayer)
+  return exports
+}
+// The real root store mutations over a Preferences copy, recording the order of everything the sign-out does
+function signOutHarness(prefs, native, platform = 'android') {
+  const order = []
+  const state = storeSandbox.state()
+  const commit = (name, payload) => {
+    order.push(name)
+    storeSandbox.mutations[name]?.call({ $localStore: prefs.localStore }, state, payload)
+  }
+  const ctx = { $platform: platform, $authRenewal: { invalidate: () => order.push('invalidate') }, $db: { logout: async () => order.push('db.logout') }, $socket: { logout: () => order.push('socket.logout') }, $localStore: { removeLastLibraryId() {} } }
+  const signOut = async () => {
+    const user = await userStore(native)
+    await user.actions.logout.call(ctx, { state: { serverConnectionConfig: { id: 'server-a', name: 'A' } }, commit })
+  }
+  return { order, state, commit, signOut }
+}
+
+test('signing out clears the display queue, its saved copy and the native queue, before the account is left', async () => {
+  const prefs = playedSeriesYesterday()
+  const harness = signOutHarness(prefs, { clearPlaylistQueue: async () => harness.order.push('native.clear') })
+  harness.commit('setPlaybackQueue', savedSeriesQueue())
+  harness.order.length = 0
+  await harness.signOut()
+  assert.equal(harness.state.playbackQueue, null)
+  assert.equal(prefs.data.playbackQueue, undefined, 'the saved Up Next copy is gone too')
+  assert.deepEqual(harness.order.slice(0, 4), ['invalidate', 'clearPlaybackQueue', 'native.clear', 'db.logout'], 'cleared before the native session is signed out')
+})
+
+test('a native queue that cannot be cleared does not stop the sign-out', async () => {
+  const prefs = persistentPreferences()
+  const harness = signOutHarness(prefs, {
+    clearPlaylistQueue: async () => {
+      throw new Error('bridge down')
+    }
+  })
+  const log = console.error
+  console.error = () => {}
+  try {
+    await harness.signOut()
+  } finally {
+    console.error = log
+  }
+  assert.ok(harness.order.includes('db.logout'))
+  assert.ok(harness.order.includes('socket.logout'))
+})
+
+test('without a native queue (web) a sign-out only clears the display queue', async () => {
+  const harness = signOutHarness(persistentPreferences(), { clearPlaylistQueue: async () => assert.fail('no native queue on web') }, 'web')
+  await harness.signOut()
+  assert.ok(harness.order.includes('clearPlaybackQueue'))
+})
+
+test('after a sign-out a recreated UI shows no queue, even for a downloaded item still playing', async () => {
+  const prefs = playedSeriesYesterday()
+  const harness = signOutHarness(prefs, { clearPlaylistQueue: async () => {} })
+  await harness.signOut()
+  // Native holds nothing now; the downloaded item keeps playing and the next account's UI attaches to it
+  const next = uiInstance(prefs, { getPlaylistQueue: async () => ({ items: [], currentIndex: -1 }) })
+  await nativeSessionArrives(next, sessionFor(series13[3]))
+  assert.equal(next.$store.state.playbackQueue, null)
+  assert.equal(prefs.data.playbackQueue, undefined)
+})
+
+test('every way of signing out goes through the one action that clears the queue', async () => {
+  for (const path of ['../pages/account.vue', '../components/app/SideDrawer.vue', '../layouts/default.vue', '../plugins/authRenewal.js']) {
+    const source = await read(path)
+    assert.match(source, /dispatch\('user\/logout'\)/, path)
+    assert.doesNotMatch(source, /\$db\.logout\(/, `${path} must not sign out natively on its own`)
+  }
+  const store = await read('../store/user.js')
+  assert.match(store, /commit\('clearPlaybackQueue', null, \{ root: true \}\)[\s\S]*?AbsAudioPlayer\.clearPlaylistQueue\(\)[\s\S]*?await this\.\$db\.logout\(\)/)
+  // Restoring a streamed session or its queue is refused for another server (native), and a server entry is only ever
+  // played with the connection that is signed in when its turn comes; with the queue cleared there is nothing to resolve.
+  const native = await read('../android/app/src/main/java/app/absplus/android/player/PlayerNotificationService.kt')
+  assert.match(native, /streamed item belongs to a server that is not the current one/)
 })

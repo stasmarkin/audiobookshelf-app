@@ -33,6 +33,10 @@ class FakeDocumentTreeProvider : ContentProvider() {
     var createResultId: String? = null
     var alternateFinalName: String? = null
     var corruptOnRead = false
+    /** Every query fails, as when the provider's storage is out (an SD card removed) or its process is gone. */
+    @Volatile var unreachable = false
+    /** Like Android: a query without a persisted grant for the tree is refused with a SecurityException. */
+    @Volatile var requireGrant = false
     /** Document ids whose deleteDocument fails (one file of several, for a partial delete). */
     val failDeleteOf = mutableSetOf<String>()
 
@@ -47,6 +51,8 @@ class FakeDocumentTreeProvider : ContentProvider() {
       createResultId = null
       alternateFinalName = null
       corruptOnRead = false
+      unreachable = false
+      requireGrant = false
       failDeleteOf.clear()
     }
   }
@@ -82,6 +88,8 @@ class FakeDocumentTreeProvider : ContentProvider() {
   override fun onCreate() = true
 
   override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
+    if (unreachable) throw SecurityException("synthetic provider unreachable")
+    if (requireGrant && context?.contentResolver?.persistedUriPermissions?.none { it.isReadPermission } != false) throw SecurityException("synthetic: no persisted grant")
     val wanted = projection ?: columns
     val cursor = MatrixCursor(wanted)
     val children = uri.pathSegments.lastOrNull() == "children"

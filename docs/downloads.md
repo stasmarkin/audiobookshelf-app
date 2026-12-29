@@ -42,6 +42,8 @@ The download notification's Cancel cancels every download that can be removed, w
 
 Before a file is started and before it is saved to a device folder, the downloader checks that it can still write there (`FolderAccess`, the same rule as the Local Folders permission check): SimpleStorage access for the folder's file path (or the persisted tree grant), and that the folder exists and is writable. Without it the files fail at once as "Folder access lost" (no retry loop), and Retry is refused until access is back. **Choose folder** opens the folder picker; picking the same folder restores the grant (the same folder keeps its id) and retries the download. Picking a different folder doesn't move the download; the user is told to choose the original folder, or can Clear and download again.
 
+At startup a download whose files are all saved in a device folder but that is not yet registered waits, like one on a removed SD card, while the folder's grant is missing or its provider doesn't answer: its finished parts are kept (not reset and not downloaded again next to the originals) and it finishes when access is back (when the app is opened). If the folder can be reached and a recorded document is really gone or is not the recorded file, the part is reset and downloaded again as before.
+
 Before this was fixed, the access check was given the folder's `content://` URL, which SimpleStorage reads as a path, so it always answered "no access": every download into a device folder failed at once as "Lost access" (introduced in `ba008570`).
 
 ## Download storage

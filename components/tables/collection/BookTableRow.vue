@@ -16,14 +16,21 @@
           <span class="material-symbols text-2xl fill" :class="streamIsPlaying ? '' : 'text-success'">{{ streamIsPlaying ? 'pause' : 'play_arrow' }}</span>
         </button>
       </div>
+      <div v-if="canQueue" class="w-12 min-w-12 flex justify-center">
+        <button type="button" class="w-12 h-12 rounded-full flex items-center justify-center" :aria-label="$getString('LabelMoreOptionsFor', [bookTitle])" @click.stop.prevent="showMore">
+          <span class="material-symbols text-2xl" aria-hidden="true">more_vert</span>
+        </button>
+      </div>
     </nuxt-link>
   </div>
 </template>
 
 <script>
+import queueActions from '@/mixins/queueActions'
 import { trackCount } from '@/utils/catalogItem'
 
 export default {
+  mixins: [queueActions],
   props: {
     collectionId: String,
     queueBooks: Array,
@@ -41,6 +48,9 @@ export default {
   computed: {
     libraryItemId() {
       return this.book.id
+    },
+    canQueue() {
+      return !!this.book?.id && (!!this.media.numTracks || this.tracks.length > 0)
     },
     localLibraryItem() {
       return this.book.localLibraryItem
@@ -94,6 +104,10 @@ export default {
     }
   },
   methods: {
+    // Play Next / Add to Queue / Add to Playlist for this audiobook, in the player's shared menu
+    showMore() {
+      this.openQueueActions(this.book)
+    },
     async playClick() {
       if (this.playerIsStartingPlayback) return
       await this.$hapticsImpact()

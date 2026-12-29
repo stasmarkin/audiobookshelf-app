@@ -1,5 +1,5 @@
 import { Browser } from '@capacitor/browser'
-import { AbsLogger } from '@/plugins/capacitor'
+import { AbsAudioPlayer, AbsLogger } from '@/plugins/capacitor'
 
 export const state = () => ({
   user: null,
@@ -154,6 +154,13 @@ export const actions = {
   async logout({ state, commit }, logoutFromServer = false) {
     // Renewals still running must not reach this session while the steps below run (docs/authentication.md)
     this.$authRenewal.invalidate()
+    // The queue holds this account's item ids and is resolved with whichever account is signed in when an entry's turn comes,
+    // so it must not outlive the sign-out. Closing the player does not always clear it (a downloaded item keeps playing after
+    // Disconnect), so both copies are cleared here, where every sign-out passes: the display queue and the native queue.
+    commit('clearPlaybackQueue', null, { root: true })
+    if (this.$platform === 'android') {
+      await AbsAudioPlayer.clearPlaylistQueue().catch((error) => console.error('[user] Failed to clear the native queue on logout', error))
+    }
     // Logging out from server deletes the session so the refresh token is no longer valid
     // Currently this is not being used to support switching servers without logging back in (assuming refresh token is still valid)
     // We may want to make this change in the future

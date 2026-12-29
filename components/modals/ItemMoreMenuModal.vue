@@ -89,7 +89,12 @@ export default {
 
       if ((!this.isPodcast && (this.serverLibraryItemId || this.localLibraryItemId)) || (this.episode && (this.serverEpisodeId || this.localEpisodeId))) {
         items.push({
-          text: 'Add to Queue',
+          text: this.$strings.LabelPlayNext,
+          value: 'playNext',
+          icon: 'playlist_play'
+        })
+        items.push({
+          text: this.$strings.LabelAddToQueue,
           value: 'queueAdd',
           icon: 'queue_music'
         })
@@ -197,6 +202,18 @@ export default {
     },
     isLocal() {
       return !!this.libraryItem?.isLocal
+    },
+    // The item as the queue stores it (see utils/playbackQueue.js): server identity plus the local copy when there is one
+    queueEntry() {
+      return {
+        libraryItemId: this.serverLibraryItemId || this.localLibraryItemId,
+        episodeId: this.serverEpisodeId || this.localEpisodeId,
+        localLibraryItem: this.localLibraryItem,
+        localEpisode: this.localEpisode,
+        libraryItem: this.isLocal ? null : this.libraryItem,
+        displayTitle: this.episode?.title || this.title,
+        displayAuthor: this.mediaMetadata.authorName
+      }
     },
     localLibraryItem() {
       if (this.isLocal) return this.libraryItem
@@ -307,15 +324,9 @@ export default {
       } else if (action === 'details') {
         this.showDetailsModal = true
       } else if (action === 'queueAdd') {
-        this.$eventBus.$emit('add-to-queue', {
-          libraryItemId: this.serverLibraryItemId || this.localLibraryItemId,
-          episodeId: this.serverEpisodeId || this.localEpisodeId,
-          localLibraryItem: this.localLibraryItem,
-          localEpisode: this.localEpisode,
-          libraryItem: this.isLocal ? null : this.libraryItem,
-          displayTitle: this.episode?.title || this.title,
-          displayAuthor: this.mediaMetadata.authorName
-        })
+        this.$eventBus.$emit('add-to-queue', this.queueEntry)
+      } else if (action === 'playNext') {
+        this.$eventBus.$emit('play-next', this.queueEntry)
       } else if ((action === 'playlist' || action === 'removeFromPlaylist') && !this.isServerOnline) {
         return
       } else if (action === 'playlist') {
