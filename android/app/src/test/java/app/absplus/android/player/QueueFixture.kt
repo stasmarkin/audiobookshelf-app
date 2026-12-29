@@ -121,7 +121,10 @@ class QueueFixture {
     shadowOf(connectivityManager).setNetworkCapabilities(connectivityManager.activeNetwork, capabilities)
   }
 
-  private fun track(duration: Double) = AudioTrack(1, 0.0, duration, "Synthetic", "/synthetic.wav", "audio/wav", null, true, "file", 1)
+  private val media by lazy { java.io.File(ctx.filesDir, "synthetic.wav").apply { writeText("synthetic") }.path }
+
+  private fun track(duration: Double) = AudioTrack(1, 0.0, duration, "Synthetic", media, "audio/wav",
+    FileMetadata("synthetic.wav", "wav", media, "synthetic.wav", 9), true, "file", 1)
 
   fun streamed(episodeId: String?, duration: Double = 600.0, currentTime: Double = 0.0, itemId: String = "server-item") =
     PlaybackSession("session-$itemId-$episodeId", "user", itemId, episodeId, if (episodeId == null) "book" else "podcast",

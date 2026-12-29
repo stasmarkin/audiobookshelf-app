@@ -49,7 +49,10 @@ class QueueAdvanceTest {
   @Test fun thePlayerButtonDoesNotShowAsPlayingWhenTheQueueStaysStopped() {
     f.onCellular(NEVER)
     queueAB()
-    assertFalse(f.playPause())
+    // The source is only known once the copies are read: the UI is told by the stop event
+    f.playPause()
+    assertEquals(listOf("cellular"), f.stops)
+    assertFalse(service.isPlayPending())
     DeviceManager.deviceData.deviceSettings!!.streamingUsingCellular = ALWAYS
     assertTrue(f.playPause())
   }
@@ -203,6 +206,7 @@ class QueueAdvanceTest {
     val notification = service.notificationControls(service.currentPlayer)
     notification.seekToDefaultPosition()
     notification.play()
+    f.settle()
     assertTrue(f.playerCalls.isEmpty())
     assertEquals(1, f.requests.size)
     notification.seekToDefaultPosition()

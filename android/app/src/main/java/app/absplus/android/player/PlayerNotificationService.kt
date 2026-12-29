@@ -2004,7 +2004,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   // Downloads can be removed after queue setup. Never fall back to streaming.
   private fun onNoDownload(start: QueueStart, source: PlaybackSource) {
-    if (start.attempt != null && !start.item.episodeId.isNullOrEmpty() && source is PlaybackSource.NotFound) {
+    if (start.attempt != null && !start.item.episodeId.isNullOrEmpty() && (source is PlaybackSource.NotFound || source is PlaybackSource.LocalBroken)) {
       AbsLogger.info("PlayerNotificationService", "Queue advance skipped a removed download (${start.item.libraryItemId} ${start.item.episodeId})")
       releaseStalePin(start.ticket)
       start.releaseLocks()

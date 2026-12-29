@@ -141,6 +141,7 @@ class SleepTimerQueueTest {
     f.playing = false
     f.playbackState = Player.STATE_ENDED
     PlayerListener(service).onEvents(service.currentPlayer, stateChanged())
+    f.settle()
     f.answer(f.streamed("b"))
     assertFalse(f.prepared.single().playWhenReady)
   }
@@ -162,6 +163,7 @@ class SleepTimerQueueTest {
     f.playbackState = Player.STATE_ENDED
     f.position = 600_000L
     PlayerListener(service).onEvents(service.currentPlayer, stateChanged())
+    f.settle()
     timer.handleShake()
     f.answer(f.streamed("b"))
     assertTrue(f.prepared.single().playWhenReady)
@@ -178,6 +180,7 @@ class SleepTimerQueueTest {
     f.playbackState = Player.STATE_ENDED
     f.position = 600_000L
     PlayerListener(service).onEvents(service.currentPlayer, stateChanged())
+    f.settle()
     assertEquals(1, service.playlistQueueIndex)
     f.answer(f.streamed("b"))
     assertFalse(f.prepared.single().playWhenReady)
@@ -196,6 +199,7 @@ class SleepTimerQueueTest {
     assertTrue(timer.setManualSleepTimer(service.currentPlaybackSession!!.id, 0L, true))
     f.playbackState = Player.STATE_ENDED
     PlayerListener(service).onEvents(service.currentPlayer, stateChanged())
+    f.settle()
     assertFalse(running())
     assertTrue(service.playlistQueue.isEmpty())
     assertTrue(f.requests.isEmpty())
