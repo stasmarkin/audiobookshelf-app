@@ -62,7 +62,11 @@ class MediaProgressSyncerHistoryTest {
     service.mediaProgressSyncer = syncer
   }
 
-  @After fun teardown() { Security.removeProvider("HistorySyncerFixture") }
+  @After fun teardown() {
+    // Its 15 s timer would tick on the main looper of a later test, with this service half built
+    syncer.stop(false) {}
+    Security.removeProvider("HistorySyncerFixture")
+  }
 
   private fun session(id: String, serverAddress: String = "https://abs", currentTime: Double = 0.0) =
           MediaEventManagerTest.session("li_$id", serverAddress = serverAddress, configId = "cfg-$serverAddress", currentTime = currentTime,
