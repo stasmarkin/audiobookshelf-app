@@ -301,6 +301,18 @@ class QueueAdvanceTest {
     assertFalse(f.prepared.single().playWhenReady)
   }
 
+  @Test fun aToggleAfterPlayOnAStoppedQueuePausesAgain() {
+    queueAB()
+    service.advancePlaylistQueue()
+    failTimes(4)
+    assertTrue(service.playPause())
+    f.answer(null)
+    assertFalse(service.playPause())
+    f.idle(10)
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
   @Test fun unpluggedHeadphonesWhileLoadingLeaveTheNextEpisodePaused() {
     queueAB()
     service.advancePlaylistQueue()

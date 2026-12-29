@@ -1457,6 +1457,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       } else if (hasQueuedNext()) {
         // The queue stopped here (cellular data, server, sleep timer): Play moves on
         advancePlaylistQueue()
+        if (isAdvancing) playRequestDuringAdvance = true
         return
       } else if (currentPlaybackSession?.isPodcastEpisode == true) {
         seekPlayer(0L)
