@@ -3,6 +3,7 @@ package app.absplus.android.managers
 import app.absplus.android.data.DeviceSettings
 import app.absplus.android.data.DownloadUsingCellularSetting
 import app.absplus.android.data.PodcastAutoDownloadEntry
+import app.absplus.android.data.PodcastEpisode
 import app.absplus.android.services.DownloadServiceHost
 
 /** Pure decisions of podcast auto download, kept apart from Android and network code for tests. */
@@ -71,7 +72,7 @@ object AutoDownloadPolicy {
           limitNow: Long?,
           autoOn: Boolean,
           skipped: Int,
-          failedIds: Set<String>,
+          uncheckedIds: Set<String>,
           previousCount: Int,
           previousIds: Set<String>,
           previousLimit: Long?
@@ -82,20 +83,24 @@ object AutoDownloadPolicy {
     limitNow == null -> LimitOutcome.CLEAR
     skipped > 0 -> LimitOutcome.PUBLISH
     // A count saved without its podcasts: any of the failed ones may be among them
-    previousCount > 0 && previousIds.isEmpty() && previousLimit == null && failedIds.isNotEmpty() -> LimitOutcome.KEEP
-    unchecked(previousIds, failedIds, limitNow, previousLimit).isNotEmpty() -> LimitOutcome.KEEP
+    previousCount > 0 && previousIds.isEmpty() && previousLimit == null && uncheckedIds.isNotEmpty() -> LimitOutcome.KEEP
+    unchecked(previousIds, uncheckedIds, limitNow, previousLimit).isNotEmpty() -> LimitOutcome.KEEP
     else -> LimitOutcome.CLEAR
   }
 
-  /** Podcasts that did not fit and could not be loaded now: that says nothing about room, unless the limit grew. */
-  fun unchecked(previousIds: Set<String>, failedIds: Set<String>, limitNow: Long, previousLimit: Long?): Set<String> =
-          if (previousLimit != null && limitNow > previousLimit) emptySet() else previousIds.intersect(failedIds)
+  /** Podcasts that did not fit and could not be checked now: that says nothing about room, unless the limit grew. */
+  fun unchecked(previousIds: Set<String>, uncheckedIds: Set<String>, limitNow: Long, previousLimit: Long?): Set<String> =
+          if (previousLimit != null && limitNow > previousLimit) emptySet() else previousIds.intersect(uncheckedIds)
 
   /** The [keepCount] newest candidates; items without a publish date count as the oldest. */
   fun <T> newestWindow(items: List<T>, keepCount: Int, publishedAt: (T) -> Long?, isCandidate: (T) -> Boolean): List<T> {
     if (keepCount <= 0) return emptyList()
     return items.filter(isCandidate).sortedWith(compareByDescending(nullsFirst<Long>(), publishedAt)).take(keepCount)
   }
+
+  /** The newest window of a podcast: what a check wants on the device and retention keeps. */
+  fun windowFor(podcastId: String, episodes: List<PodcastEpisode>, keepCount: Int, finishedKeys: Set<String>): List<PodcastEpisode> =
+          newestWindow(episodes, keepCount, { it.publishedAt }) { it.audioFile != null && "$podcastId/${it.id}" !in finishedKeys }
 
   /** What an auto check does with one episode of the newest window. */
   enum class WindowAction { ENQUEUE, RETRY, SKIP }

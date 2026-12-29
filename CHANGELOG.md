@@ -5,6 +5,13 @@ Audiobookshelf+ changes by release. Earlier releases, their `versionCode`s and d
 
 ## Unreleased
 
+- **Clean up older downloads** (contributed by Stanislav Markin): Auto Download Settings shows the downloaded episodes
+  nobody is recorded for and offers to clean them up. A preview says how many are removed now and how much space that
+  frees; the cleanup is a separate action that runs only after you confirm it, and the rest become automatic downloads
+  that each podcast's own retention rule manages. Episodes that are started, in the download queue, recorded as
+  manually requested or that can no longer be downloaded from the server are not removed. Episodes in the playback
+  queue (Up Next, also the saved one a widget or headset Play resumes) are left as they are and offered again later. Downloads you made before the app recorded this are not told apart and can
+  be part of the cleanup.
 - **Episodes that don't fit the budget** (contributed by Stanislav Markin): when new episodes don't fit the auto
   download budget, one quiet notification and a warning in Settings say so. Raising or switching off the budget starts a
   new check right away, and a check that only ran into the budget is no longer repeated by the background work.

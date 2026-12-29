@@ -32,7 +32,7 @@ object AutoDeleteManager {
   private const val PREFS = "absplus_auto_delete"
   private const val KEY_SKIPPED_FOR_LIMIT = "skippedForLimit"
   private const val KEY_LIMIT_NOTIFIED = "limitNotified"
-  private const val KEY_SKIPPED_PODCASTS = "skippedPodcastIds"
+  private const val KEY_SKIPPED_PODCASTS = "skippedByPodcast"
   private const val KEY_SKIPPED_AT_LIMIT = "skippedAtLimit"
 
   /** Called after a pass deleted something, so the UI can reload its local items. */
@@ -55,7 +55,9 @@ object AutoDeleteManager {
     private set
 
   /** What the last published check left behind: how much did not fit, of which podcasts and under which limit. */
-  data class LimitState(val count: Int, val podcastIds: Set<String>, val limitBytes: Long?, val notified: Boolean)
+  data class LimitState(val count: Int, val podcasts: Map<String, Int>, val limitBytes: Long?, val notified: Boolean) {
+    val podcastIds get() = podcasts.keys
+  }
 
   fun getSkippedForLimit(ctx: Context): Int = prefs(ctx).getInt(KEY_SKIPPED_FOR_LIMIT, 0)
 
@@ -63,17 +65,18 @@ object AutoDeleteManager {
     val prefs = prefs(ctx)
     LimitState(
             getSkippedForLimit(ctx),
-            prefs.getStringSet(KEY_SKIPPED_PODCASTS, null)?.toSet() ?: emptySet(),
+            // "count:id" per podcast
+            prefs.getStringSet(KEY_SKIPPED_PODCASTS, null).orEmpty().associate { it.substringAfter(':') to it.substringBefore(':').toInt() },
             if (prefs.contains(KEY_SKIPPED_AT_LIMIT)) prefs.getLong(KEY_SKIPPED_AT_LIMIT, 0) else null,
             prefs.getBoolean(KEY_LIMIT_NOTIFIED, false))
   }
 
   /** The only writer of the count. It notifies once per exhaustion and again under another limit; 0 ends it. */
-  fun setSkippedForLimit(ctx: Context, count: Int, podcastIds: Set<String> = emptySet()) = synchronized(limitLock) {
+  fun setSkippedForLimit(ctx: Context, count: Int, byPodcast: Map<String, Int> = emptyMap()) = synchronized(limitLock) {
     val prefs = prefs(ctx)
     val editor = prefs.edit().putInt(KEY_SKIPPED_FOR_LIMIT, count)
     if (count > 0) {
-      editor.putStringSet(KEY_SKIPPED_PODCASTS, podcastIds)
+      editor.putStringSet(KEY_SKIPPED_PODCASTS, byPodcast.map { (id, skipped) -> "$skipped:$id" }.toSet())
       val limit = AutoDeletePolicy.limitBytes(settings())
       val otherLimit = limit != null && prefs.getLong(KEY_SKIPPED_AT_LIMIT, limit) != limit
       if (limit != null) editor.putLong(KEY_SKIPPED_AT_LIMIT, limit) else editor.remove(KEY_SKIPPED_AT_LIMIT)

@@ -282,7 +282,9 @@ object AutoDownloadManager {
     var removedAfterSkip = 0
     var skippedForLimit = 0
     val failedIds = HashSet<String>()
-    val skippedIds = HashSet<String>()
+    // Of the failed ones, those where it is unknown whether everything fits
+    val uncheckedIds = HashSet<String>()
+    val skippedByPodcast = HashMap<String, Int>()
     fun limitOn() = currentLimit() != null
 
     // Makes room for the download under the limit; false (and the reason logged) when it does not fit
@@ -330,17 +332,20 @@ object AutoDownloadManager {
       if (!DownloadIdentifiers.isSafe(id)) {
         AbsLogger.error(TAG, "Invalid podcast id, skipping")
         failedIds.add(id)
+        uncheckedIds.add(id)
         continue
       }
       val item = await<app.absplus.android.data.LibraryItem?> { api.getLibraryItemWithProgress(id, null, it) }
       if (item == null) {
         AbsLogger.error(TAG, "Could not load podcast $id, skipping")
         failedIds.add(id)
+        uncheckedIds.add(id)
         continue
       }
       if (!DownloadIdentifiers.matchesRequest(id, item.id)) {
         AbsLogger.error(TAG, "Server returned an invalid id for podcast $id, skipping")
         failedIds.add(id)
+        uncheckedIds.add(id)
         continue
       }
       if (DeviceManager.serverConnectionConfig?.id != serverConfigId) {
@@ -349,9 +354,9 @@ object AutoDownloadManager {
       }
       val podcast = item.media as? Podcast ?: continue
 
-      val window = AutoDownloadPolicy.newestWindow(podcast.episodes ?: mutableListOf(), keepCount, { it.publishedAt }) {
-        it.audioFile != null && "$id/${it.id}" !in finished
-      }
+      OlderDownloads.forgetKept(appContext, serverConfigId, id, podcast.episodes.orEmpty())
+
+      val window = AutoDownloadPolicy.windowFor(id, podcast.episodes.orEmpty(), keepCount, finished)
 
       // Local copies are stored per library item (one folder, one local item), whichever saved server downloaded
       // them, so any copy counts as on the device; retention, by contrast, only ever touches this server's own copy
@@ -362,12 +367,14 @@ object AutoDownloadManager {
         continue
       }
       var podcastFailed = false
+      var fitUnchecked = false
       val skippedBefore = skippedForLimit
 
       for (episode in window) {
         if (!DownloadIdentifiers.isSafe(episode.id)) {
           AbsLogger.error(TAG, "Invalid episode id in podcast $id, skipping")
           podcastFailed = true
+          fitUnchecked = true
           continue
         }
         val downloadId = "$id-${episode.id}"
@@ -375,6 +382,7 @@ object AutoDownloadManager {
         if (state == null) {
           AbsLogger.error(TAG, "Timed out reading queue state for $downloadId")
           podcastFailed = true
+          fitUnchecked = true
           continue
         }
         when (recheck(serverConfigId, id)) {
@@ -401,7 +409,10 @@ object AutoDownloadManager {
               val check = await<RetryCheck> { cb -> DownloadServiceHost.retryRefusal(appContext, downloadId) { cb(RetryCheck(it)) } }
               if (check == null || check.refusal != null) {
                 Log.d(TAG, "Retry of $downloadId not applied: ${check?.refusal ?: "timed out"}")
-                if (check?.refusal != DownloadServiceHost.ExistingDownloadResult.ACTIVE) podcastFailed = true
+                if (check?.refusal != DownloadServiceHost.ExistingDownloadResult.ACTIVE) {
+                  podcastFailed = true
+                  fitUnchecked = true
+                }
                 continue
               }
               val queuedItem = DownloadServiceHost.queueSnapshot().firstOrNull { it.id == downloadId }
@@ -423,6 +434,7 @@ object AutoDownloadManager {
               if (refusal != null) {
                 skipped++
                 podcastFailed = true
+                fitUnchecked = true
                 AbsLogger.info(TAG, "Skipped $downloadId: $refusal")
                 continue
               }
@@ -461,7 +473,8 @@ object AutoDownloadManager {
         }
       }
       if (podcastFailed) failedIds.add(id)
-      if (skippedForLimit > skippedBefore) skippedIds.add(id)
+      if (fitUnchecked) uncheckedIds.add(id)
+      if (skippedForLimit > skippedBefore) skippedByPodcast[id] = skippedForLimit - skippedBefore
 
       // Retention: only with this podcast's current server metadata and progress in hand (both loaded above)
       if (recheck(serverConfigId, id) != Recheck.OK) continue
@@ -479,7 +492,7 @@ object AutoDownloadManager {
       AutoDownloadStore.forgetEpisodes(serverConfigId, id, owned.autoDownloadedEpisodeIds.filter { it !in serverEpisodeIds })
     }
 
-    publishLimit(appContext, limitVersionAtStart, skippedForLimit, skippedIds, failedIds)
+    publishLimit(appContext, limitVersionAtStart, skippedByPodcast, uncheckedIds)
     val failedPodcasts = failedIds.size
     AbsLogger.info(TAG, "Auto download check finished: queued $queued, retried $retried, skipped $skipped (for the limit $skippedForLimit), removed $removed, failed podcasts $failedPodcasts")
     if (AutoDownloadPolicy.shouldRepeat(failedPodcasts, removedAfterSkip)) throw AutoDeleteManager.CleanupDeferredException()
@@ -488,18 +501,21 @@ object AutoDownloadManager {
   private fun currentLimit(): Long? = AutoDeletePolicy.limitBytes(DeviceManager.deviceData.deviceSettings ?: DeviceSettings.default())
 
   /** The end of a check: what did not fit is published under the same lock that limit changes are saved under. */
-  internal fun publishLimit(ctx: Context, limitVersionAtStart: Long, skipped: Int, skippedIds: Set<String>, failedIds: Set<String>) {
+  internal fun publishLimit(ctx: Context, limitVersionAtStart: Long, skippedByPodcast: Map<String, Int>, uncheckedIds: Set<String>) {
     val repeat = synchronized(AutoDeleteManager.limitLock) {
       val settings = DeviceManager.deviceData.deviceSettings ?: DeviceSettings.default()
       val previous = AutoDeleteManager.limitState(ctx)
       val limit = AutoDeletePolicy.limitBytes(settings)
       when (AutoDownloadPolicy.limitOutcome(AutoDeleteManager.limitVersion != limitVersionAtStart, limit, settings.autoDownloadEnabled,
-              skipped, failedIds, previous.count, previous.podcastIds, previous.limitBytes)) {
+              skippedByPodcast.values.sum(), uncheckedIds, previous.count, previous.podcastIds, previous.limitBytes)) {
         AutoDownloadPolicy.LimitOutcome.CLEAR -> false.also { AutoDeleteManager.setSkippedForLimit(ctx, 0) }
-        AutoDownloadPolicy.LimitOutcome.KEEP -> false
-        AutoDownloadPolicy.LimitOutcome.PUBLISH -> false.also {
-          val kept = AutoDownloadPolicy.unchecked(previous.podcastIds, failedIds, limit!!, previous.limitBytes)
-          AutoDeleteManager.setSkippedForLimit(ctx, skipped, skippedIds + kept)
+        AutoDownloadPolicy.LimitOutcome.KEEP, AutoDownloadPolicy.LimitOutcome.PUBLISH -> false.also {
+          // The last known count stands for a podcast whose fit could not be checked now; nothing known leaves all as is
+          val merged = HashMap(skippedByPodcast)
+          AutoDownloadPolicy.unchecked(previous.podcastIds, uncheckedIds, limit!!, previous.limitBytes).forEach {
+            merged[it] = maxOf(merged[it] ?: 0, previous.podcasts.getValue(it))
+          }
+          if (merged.isNotEmpty()) AutoDeleteManager.setSkippedForLimit(ctx, merged.values.sum(), merged)
         }
         AutoDownloadPolicy.LimitOutcome.KEEP_AND_REPEAT -> true
         AutoDownloadPolicy.LimitOutcome.CLEAR_AND_REPEAT -> true.also { AutoDeleteManager.setSkippedForLimit(ctx, 0) }

@@ -56,8 +56,8 @@ class LimitNoticeTest {
           previousCount: Int = 3, previous: Set<String> = emptySet(), previousLimit: Long? = now
   ) = AutoDownloadPolicy.limitOutcome(changed, now, autoOn, skipped, failed, previousCount, previous, previousLimit)
 
-  private fun publish(skipped: Int, skippedIds: Set<String> = emptySet(), failed: Set<String> = emptySet()) =
-          AutoDownloadManager.publishLimit(ctx, AutoDeleteManager.limitVersion, skipped, skippedIds, failed)
+  private fun publish(vararg skipped: Pair<String, Int>, unchecked: Set<String> = emptySet()) =
+          AutoDownloadManager.publishLimit(ctx, AutoDeleteManager.limitVersion, skipped.toMap(), unchecked)
 
   @Test
   fun whatACheckDoesWithItsCount() {
@@ -99,38 +99,38 @@ class LimitNoticeTest {
   fun aCountSavedByThePreviousVersionStillNotifiesOnce() {
     prefs.edit().putInt("skippedForLimit", 52).commit()
 
-    publish(52, setOf("a"))
+    publish("a" to 52)
     assertNotNull(notice)
     notifications.cancel(14)
-    publish(52, setOf("a"))
+    publish("a" to 52)
     assertNull(notice)
   }
 
   @Test
   fun anotherLimitThatIsExhaustedNotifiesAgainWithItsNumber() {
     limit(10)
-    publish(52, setOf("a"))
+    publish("a" to 52)
     notifications.cancel(14)
 
     limit(20)
-    publish(30, setOf("a"))
+    publish("a" to 30)
 
     assertEquals(
             "Some new episodes don't fit the 20 GB auto download budget. Open Settings to change the budget or free up space.",
             notice.extras.getString("android.text"))
     notifications.cancel(14)
-    publish(30, setOf("a"))
+    publish("a" to 30)
     assertNull(notice)
   }
 
   @Test
   fun aPodcastThatCouldNotBeCheckedStaysAmongThoseThatDidNotFit() {
-    publish(2, setOf("a", "b"))
-    publish(1, setOf("a"), failed = setOf("b"))
+    publish("a" to 1, "b" to 1)
+    publish("a" to 1, unchecked = setOf("b"))
     assertEquals(setOf("a", "b"), AutoDeleteManager.limitState(ctx).podcastIds)
     val shown = notice
 
-    publish(0, failed = setOf("b"))
+    publish(unchecked = setOf("b"))
 
     assertEquals(1, AutoDeleteManager.getSkippedForLimit(ctx))
     assertSame(shown, notice)
@@ -140,10 +140,10 @@ class LimitNoticeTest {
   fun aCountOfThePreviousVersionSurvivesACheckWithAFailure() {
     prefs.edit().putInt("skippedForLimit", 52).commit()
 
-    publish(0, failed = setOf("a"))
+    publish(unchecked = setOf("a"))
     assertEquals(52, AutoDeleteManager.getSkippedForLimit(ctx))
 
-    publish(0)
+    publish()
     assertEquals(0, AutoDeleteManager.getSkippedForLimit(ctx))
   }
 
@@ -158,26 +158,46 @@ class LimitNoticeTest {
 
   @Test
   fun aPodcastThatDidNotFitAndFailedToLoadKeepsTheNotice() {
-    publish(52, setOf("a"))
+    publish("a" to 52)
     val first = notice
 
-    publish(0, failed = setOf("a"))
+    publish(unchecked = setOf("a"))
     assertEquals(52, AutoDeleteManager.getSkippedForLimit(ctx))
-    publish(52, setOf("a"))
+    publish("a" to 52)
 
     assertSame(first, notice)
-    assertEquals(AutoDeleteManager.LimitState(52, setOf("a"), 20 * gb, true), AutoDeleteManager.limitState(ctx))
+    assertEquals(AutoDeleteManager.LimitState(52, mapOf("a" to 52), 20 * gb, true), AutoDeleteManager.limitState(ctx))
   }
 
   @Test
   fun anUnrelatedFailureDoesNotKeepTheNotice() {
-    publish(52, setOf("a"))
+    publish("a" to 52)
 
-    publish(0, failed = setOf("b"))
+    publish(unchecked = setOf("b"))
     assertEquals(0, AutoDeleteManager.getSkippedForLimit(ctx))
     assertNull(notice)
 
-    publish(5, setOf("a"))
+    publish("a" to 5)
     assertNotNull(notice)
+  }
+
+  @Test
+  fun eachPodcastKeepsItsOwnLastKnownNumber() {
+    publish("b" to 1)
+    publish("a" to 20, unchecked = setOf("b"))
+    assertEquals(21, AutoDeleteManager.getSkippedForLimit(ctx))
+
+    publish(unchecked = setOf("b"))
+
+    assertEquals(AutoDeleteManager.LimitState(1, mapOf("b" to 1), 20 * gb, true), AutoDeleteManager.limitState(ctx))
+  }
+
+  @Test
+  fun aPodcastPartlyCheckedIsNotCountedTwice() {
+    publish("a" to 5)
+
+    publish("a" to 2, unchecked = setOf("a"))
+
+    assertEquals(5, AutoDeleteManager.getSkippedForLimit(ctx))
   }
 }

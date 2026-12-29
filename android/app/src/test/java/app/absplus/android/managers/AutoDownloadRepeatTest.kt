@@ -166,7 +166,7 @@ class AutoDownloadRepeatTest {
   }
 
   private fun publish(versionAtStart: Long, skipped: Int) =
-          AutoDownloadManager.publishLimit(ctx, versionAtStart, skipped, if (skipped > 0) setOf(pod) else emptySet(), emptySet())
+          AutoDownloadManager.publishLimit(ctx, versionAtStart, if (skipped > 0) mapOf(pod to skipped) else emptyMap(), emptySet())
 
   private fun storedCount(count: Int) =
           ctx.getSharedPreferences("absplus_auto_delete", Context.MODE_PRIVATE).edit().putInt("skippedForLimit", count).commit()
@@ -215,7 +215,7 @@ class AutoDownloadRepeatTest {
 
     assertEquals(AutoDownloadManager.Status.DEFERRED, check())
     assertFalse(old.exists())
-    assertEquals(AutoDeleteManager.LimitState(1, setOf(pod), gb, true), AutoDeleteManager.limitState(ctx))
+    assertEquals(AutoDeleteManager.LimitState(1, mapOf(pod to 1), gb, true), AutoDeleteManager.limitState(ctx))
 
     assertEquals(AutoDownloadManager.Status.STARTED, check())
   }
@@ -254,6 +254,32 @@ class AutoDownloadRepeatTest {
     servePodcast(episode("new", 2, 2 * gb))
     check()
     responses.remove("/api/items/$pod")
+
+    assertEquals(AutoDownloadManager.Status.DEFERRED, check())
+
+    assertEquals(1, AutoDeleteManager.getSkippedForLimit(ctx))
+  }
+
+  @Test
+  fun anEpisodeThatFitsButFailsToStartDoesNotKeepTheOldCount() {
+    servePodcast(episode("new", 2, 2 * gb))
+    check()
+    assertEquals(1, AutoDeleteManager.getSkippedForLimit(ctx))
+    // Fits, but its queue record cannot be written: the file name would be too long
+    servePodcast(episode("n".repeat(250), 3, 16))
+
+    assertEquals(AutoDownloadManager.Status.DEFERRED, check())
+
+    assertEquals(1, AutoDownloadStore.get("cfg", pod).failedAttempts.size)
+    assertEquals(0, AutoDeleteManager.getSkippedForLimit(ctx))
+  }
+
+  @Test
+  fun anEpisodeRefusedBeforeItsSizeWasComparedKeepsTheOldCount() {
+    servePodcast(episode("new", 2, 2 * gb))
+    check()
+    // No audio track, so the download is refused before the limit is looked at
+    servePodcast(episode("next", 3, 16).apply { audioTrack = null })
 
     assertEquals(AutoDownloadManager.Status.DEFERRED, check())
 
@@ -384,7 +410,7 @@ class AutoDownloadRepeatTest {
 
   @Test
   fun switchingAutoDownloadOffClearsTheNoticeAndStartsNoCheck() {
-    AutoDeleteManager.setSkippedForLimit(ctx, 52, setOf(pod))
+    AutoDeleteManager.setSkippedForLimit(ctx, 52, mapOf(pod to 52))
 
     AutoDeleteManager.applySettings(ctx, settings(limitGb = 20, autoDownload = false))
 

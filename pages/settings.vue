@@ -278,6 +278,10 @@
             <ui-text-input :value="autoDownloadIntervalOption" readonly append-icon="expand_more" style="width: 145px; max-width: 145px" />
           </div>
         </div>
+        <div v-if="showsOlderDownloads" class="py-3 flex flex-wrap items-center gap-2">
+          <p class="pr-2 text-sm">{{ $getString('LabelOlderDownloads', [downloadsStorage.olderEpisodes, $bytesPretty(downloadsStorage.olderBytes)]) }}</p>
+          <ui-btn small :loading="cleaningOlderDownloads" class="min-h-12" @click="requestOlderDownloadsCleanup">{{ $strings.ButtonCleanUp }}</ui-btn>
+        </div>
       </template>
       <p class="text-xs text-fg-muted pt-1">{{ $strings.MessageAutoDownloadSettingsHelp }}</p>
     </template>
@@ -337,6 +341,7 @@
 <script>
 import { Dialog } from '@capacitor/dialog'
 import { AUTO_DELETE_DELAY_DAYS, autoDeleteNeedsConfirmation, DOWNLOADS_LIMIT_GB, downloadsFreeBytes, normalizeDelayDays, normalizeLimitGb, showsSkippedForLimit } from '@/utils/autoDeleteSettings'
+import { olderDownloadsDialog, olderDownloadsResult } from '@/utils/olderDownloads'
 import jumpLabelMixin from '@/mixins/jumpLabel'
 import diagnosticLogMixin from '@/mixins/diagnosticLog'
 import { AbsDatabase, AbsDownloader } from '@/plugins/capacitor'
@@ -398,6 +403,7 @@ export default {
         downloadsLimitGb: 0
       },
       downloadsStorage: null,
+      cleaningOlderDownloads: false,
       theme: 'dark',
       lockCurrentOrientation: false,
       settingInfo: {
@@ -573,6 +579,9 @@ export default {
     },
     showsSkippedForLimit() {
       return showsSkippedForLimit(this.downloadsStorage, this.settings)
+    },
+    showsOlderDownloads() {
+      return !!this.settings.autoDownloadEnabled && this.downloadsStorage?.olderEpisodes > 0
     },
     downloadsStorageText() {
       const info = this.downloadsStorage
@@ -832,6 +841,48 @@ export default {
         this.downloadsStorage = await AbsDownloader.getDownloadsStorage()
       } catch (error) {
         console.error('Failed to load downloads storage', error)
+      }
+    },
+    showOlderDownloadsResult(result) {
+      const { messageKey, args, isError, failedPodcasts } = olderDownloadsResult(result, this.$bytesPretty)
+      let text = this.$getString(messageKey, args)
+      if (failedPodcasts) text += ` ${this.$getString('MessageOlderDownloadsFailedPodcasts', [failedPodcasts])}`
+      this.$toast[isError || failedPodcasts ? 'error' : 'success'](text)
+    },
+    // Removal is irreversible: the native side gets the token only after the dialog about that very preview
+    async requestOlderDownloadsCleanup() {
+      if (this.cleaningOlderDownloads) return
+      this.cleaningOlderDownloads = true
+      try {
+        const preview = await AbsDownloader.previewOlderDownloads()
+        // The preview can take long; its dialog belongs to this page only
+        if (this._isDestroyed) return
+        if (preview.errorCode) return this.showOlderDownloadsResult(preview)
+        const dialog = olderDownloadsDialog(preview, this.$bytesPretty)
+        const text = this.$getString(dialog.messageKey, dialog.args)
+        if (dialog.kind === 'failed') return this.$toast.error(text)
+        if (dialog.kind === 'none') return this.$toast.info(text)
+        const title = this.$strings.HeaderOlderDownloads
+        const notes = [text]
+        if (dialog.kind === 'confirm' && dialog.missingOnServer) notes.push(this.$getString('MessageOlderDownloadsGone', [dialog.missingOnServer]))
+        if (dialog.failedPodcasts) notes.push(this.$getString('MessageOlderDownloadsFailedPodcasts', [dialog.failedPodcasts]))
+        const message = notes.join('\n\n')
+        if (dialog.kind === 'missing') {
+          await Dialog.alert({ title, message, buttonTitle: this.$strings.ButtonOk })
+        } else {
+          const { value } = await Dialog.confirm({ title, message, okButtonTitle: this.$strings.ButtonCleanUpConfirm, cancelButtonTitle: this.$strings.ButtonCancel })
+          if (!value) return
+        }
+        const result = await AbsDownloader.cleanUpOlderDownloads({ token: preview.token })
+        // Nothing to report after the notice about episodes that are gone, unless it failed
+        if (dialog.kind === 'confirm' || result.errorCode) this.showOlderDownloadsResult(result)
+        else if (result.failedPodcasts) this.$toast.error(this.$getString('MessageOlderDownloadsFailedPodcasts', [result.failedPodcasts]))
+      } catch (error) {
+        console.error('Failed to clean up older downloads', error)
+        this.$toast.error(this.$strings.ToastOlderDownloadsFailed)
+      } finally {
+        this.cleaningOlderDownloads = false
+        await this.loadDownloadsStorage()
       }
     },
     clickMenuAction(action) {
