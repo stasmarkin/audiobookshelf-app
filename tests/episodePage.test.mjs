@@ -220,9 +220,12 @@ test('latest episodes come from the replica and survive a failed read', async ()
   assert.equal(joined.view.localEpisodeMap.e1, undefined, "another server's copy")
   joined.store.state.serverState = 'online'
   joined.store.getters.getIsServerOnline = true
-  await joined.view.addEpisodeToPlaylist(episode('e1'))
+  const playlistItem = await joined.view.playlistItemFor(episode('e1'))
   assert.deepEqual(joined.http, [])
-  assert.equal(joined.store.commits.find(([name]) => name === 'globals/setSelectedPlaylistItems')[1][0].libraryItem.id, 'pod1')
+  assert.equal(playlistItem.libraryItem.id, 'pod1')
+  assert.equal(playlistItem.episode.id, 'e1')
+  joined.store.getters.getIsServerOnline = false
+  assert.equal(await joined.view.playlistItemFor(episode('e1')), null, 'nothing to add offline')
 })
 
 test('an open page re-reads after the episodes topic changes', async () => {
@@ -286,9 +289,10 @@ test('episode rows disable server actions offline', async () => {
     const offline = await row(path, { serverState: 'offline' })
     assert.equal(offline.view.notAvailableOffline, true, path)
     await offline.view.playClick()
-    offline.view.addToPlaylist()
     await offline.view.downloadClick()
-    assert.deepEqual(offline.emitted, [], `${path}: no play, no playlist offline`)
+    assert.deepEqual(offline.emitted, [], `${path}: no play offline`)
+    offline.view.showMore()
+    assert.equal(offline.emitted[0][0], 'showMore', `${path}: the queue menu works offline`)
     assert.deepEqual(offline.downloads, [], `${path}: no download offline`)
 
     const downloaded = await row(path, { serverState: 'offline', localEpisode: { id: 'local_e1', serverEpisodeId: 'e1' } })
@@ -297,14 +301,11 @@ test('episode rows disable server actions offline', async () => {
     assert.equal(downloaded.emitted[0][1].episodeId, 'local_e1', path)
 
     const online = await row(path, { serverState: 'online' })
-    online.view.addToPlaylist()
     await online.view.downloadClick()
     await flush()
-    assert.equal(online.emitted[0][0], 'addToPlaylist', path)
     assert.equal(online.downloads.length, 1, path)
 
     const template = templateOf(await read(path))
     assert.match(template, /class="episode-play-control[^"]*"[^>]*:class="[^"]*notAvailableOffline[^"]*"[^>]*:aria-disabled="notAvailableOffline/, `${path}: play`)
-    assert.match(template, /<button v-if="!isLocal"[^>]*:disabled="!isServerOnline"[^>]*@click\.stop="addToPlaylist"/, `${path}: playlist`)
   }
 })

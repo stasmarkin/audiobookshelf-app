@@ -502,7 +502,7 @@ test('a downloaded book in a collection opens its downloaded copy', async () => 
   const source = await read('../components/tables/collection/BookTableRow.vue')
   assert.match(source, /<nuxt-link v-if="book" :to="itemLink"/)
   const script = source.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replace('export default', 'return')
-  const component = new Function('trackCount', script)(trackCount)
+  const component = new Function('trackCount', 'queueActions', script)(trackCount, {})
   const linkOf = (book) => {
     const view = { book }
     for (const [name, get] of Object.entries(component.computed)) Object.defineProperty(view, name, { get: get.bind(view) })

@@ -81,15 +81,15 @@ const SERVER_ACTIONS = [
   },
   ...['components/tables/podcast/EpisodeRow.vue', 'components/tables/podcast/LatestEpisodeRow.vue'].map((file) => ({
     file,
-    bind: [/<button v-if="!isLocal"[^>]*:disabled="!isServerOnline"[^>]*@click\.stop="addToPlaylist"/, /\{ 'opacity-50': !isServerOnline \}\]" :aria-disabled="!isServerOnline"[^>]*@click\.stop="downloadClick"/],
-    gates: ['addToPlaylist', 'downloadClick']
+    bind: [/\{ 'opacity-50': !isServerOnline \}\]" :aria-disabled="!isServerOnline"[^>]*@click\.stop="downloadClick"/],
+    gates: ['downloadClick']
   })),
   {
     file: 'components/tables/podcast/EpisodesTable.vue',
     bind: [/:class="\{ 'opacity-50': !isServerOnline \}" :aria-disabled="!isServerOnline"[^>]*@click="clearDownloadQueue"/, /<button v-if="isAdminOrUp && !fetchingRSSFeed"[^>]*:disabled="!isServerOnline"[^>]*@click="searchEpisodes"/],
-    gates: ['clearDownloadQueue', 'searchEpisodes', 'addEpisodeToPlaylist']
+    gates: ['clearDownloadQueue', 'searchEpisodes']
   },
-  { file: 'pages/bookshelf/latest.vue', bind: [], gates: ['addEpisodeToPlaylist'], label: false },
+  { file: 'pages/bookshelf/latest.vue', bind: [], gates: ['playlistItemFor'], label: false },
   { file: 'pages/item/_id/index.vue', bind: [/<ui-btn v-if="showDownload"[^>]*:disabled="!isServerOnline && !downloadItem"/], gates: ['downloadClick'] },
   {
     file: 'components/modals/ItemMoreMenuModal.vue',
@@ -173,7 +173,7 @@ test('server actions do nothing offline when invoked', async () => {
     const episodePage = bind(componentDef(await read('../pages/item/_id/_episode/index.vue'), { requiresServer, cellularPermissionHelpers: {}, progressTarget: () => null, isCopyOfActiveServer: () => true, Capacitor: {}, Dialog: { confirm: async () => ({ value: true }) }, AbsFileSystem: {}, AbsDownloader: {}, appStorageFolderFor() {}, safFoldersFor() {}, findLocalCopy() {}, createDebouncer() {} }), { ...common, libraryItem: { id: 'pod1' }, episode: { id: 'e1' }, $getString: () => '', $router: { replace() {} }, $nativeHttp: { ...http, delete: async (path) => (calls.push(['delete', path]), {}) } })
     await episodePage.deleteEpisodeFromServerClick()
 
-    const episodesTable = bind(componentDef(await read('../components/tables/podcast/EpisodesTable.vue'), { requiresServer, Dialog: {}, AbsDownloader: {}, podcastSortOverrideKey() {}, resolvePodcastEpisodeSort() {}, sortPodcastEpisodes() {} }), { ...common, libraryItem: { id: 'pod1', media: { metadata: { feedUrl: 'https://feed' } } } })
+    const episodesTable = bind(componentDef(await read('../components/tables/podcast/EpisodesTable.vue'), { requiresServer, queueActions: {}, Dialog: {}, AbsDownloader: {}, podcastSortOverrideKey() {}, resolvePodcastEpisodeSort() {}, sortPodcastEpisodes() {} }), { ...common, libraryItem: { id: 'pod1', media: { metadata: { feedUrl: 'https://feed' } } } })
     await episodesTable.searchEpisodes()
 
     const retried = []

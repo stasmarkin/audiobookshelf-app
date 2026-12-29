@@ -1,4 +1,5 @@
 import { queueEntryForItem } from '@/utils/playbackQueue'
+import { isCopyOfActiveServer } from '@/utils/progressTarget'
 
 // Play Next / Add to Queue / Add to Playlist for a card or row. The menu itself lives in AudioPlayerContainer, which owns
 // the queue, so a surface only says which item was picked. `playlistItem` (an object, or a function returning one) is
@@ -7,8 +8,8 @@ export default {
   methods: {
     isConnectedToItemServer(libraryItem) {
       if (!libraryItem?.isLocal) return true
-      if (!libraryItem.serverAddress) return false
-      return this.$store.getters['user/getServerAddress'] === libraryItem.serverAddress
+      // By saved server, not by session address: that one is empty after a cold start offline
+      return isCopyOfActiveServer(libraryItem, this.$store.state.activeServerConfigId)
     },
     openQueueActions(libraryItem, episode = null, playlistItem = undefined) {
       const entry = queueEntryForItem(libraryItem, episode, this.isConnectedToItemServer(libraryItem))

@@ -6,7 +6,7 @@ import vm from 'node:vm'
 const helperSource = await readFile(new URL('../utils/playbackQueue.js', import.meta.url), 'utf8')
 const helpers = await import(`data:text/javascript;base64,${Buffer.from(helperSource).toString('base64')}`)
 const queueItemPayloadOf = helpers.queueItemPayload
-const { buildQueueSourceItems, downloadedBookItems, fetchSeriesBooks, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueEntryForItem, queueItemDisplay, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem } = helpers
+const { buildQueueSourceItems, downloadedBookItems, fetchSeriesBooks, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueEntryForItem, queueItemDisplay, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, withTimeout } = helpers
 
 const book = (id) => ({ id, mediaType: 'book', media: { numTracks: 1 } })
 // Queue entry as the Play controls build it: server identity plus the local copy when one is complete.
@@ -651,7 +651,7 @@ test('something played earlier in the same queue can be queued again', async () 
 test('a downloaded episode and its streamed original are one queue item', async () => {
   const { ctx, native } = await playingQueue()
   assert.equal(await ctx.addSingleItemToQueue(episodeEntry('podA', 'e1', 'local_ep1')), true)
-  assert.deepEqual(plain(native.writes[0].items.at(-1)), { libraryItemId: 'local_podA', episodeId: 'local_ep1' }, 'queued by its device ids, so it plays offline')
+  assert.deepEqual(plain(native.writes[0].items.at(-1)), { libraryItemId: 'podA', episodeId: 'e1', serverConnectionConfigId: 'server' }, 'queued by its server ids; native plays the downloaded copy')
   assert.equal(await ctx.addSingleItemToQueue(episodeEntry('podA', 'e1')), false, 'the streamed twin is a duplicate')
   assert.equal(native.writes.length, 1)
 })
@@ -732,6 +732,41 @@ test('with a queue the UI has no copy of, a queue action keeps what native holds
   assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1')), true)
   assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'podA/e1', 'b2'])
   assert.equal(native.writes[0].currentIndex, 1)
+})
+
+test('with no display copy, a downloaded book playing by its server ids keeps the rest of the native queue as it was', async () => {
+  const native = liveNative([], 1)
+  native.items = ['b0', 'b1', 'b2'].map((id, i) => ({ libraryItemId: id, episodeId: null, ino: `10${i}`, serverConnectionConfigId: 'other', expectedTracks: 3 }))
+  const ctx = await container(native.bridge)
+  ctx.currentPlaybackSession = { libraryItemId: 'b1', episodeId: null, localLibraryItem: { id: 'local_b1', libraryItemId: 'b1', serverConnectionConfigId: 'other' }, displayTitle: 'b1' }
+  assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1')), true)
+  assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'podA/e1', 'b2'])
+  assert.deepEqual(native.writes[0].items[3], { libraryItemId: 'b2', episodeId: null, ino: '102', serverConnectionConfigId: 'other', expectedTracks: 3 })
+})
+
+test('a copy known only by its device ids is the same queue item as its server entry', async () => {
+  const { ctx, native } = await playingQueue()
+  ctx.currentPlaybackSession = { libraryItemId: 'b2', episodeId: null, localLibraryItem: { id: 'local_b2' }, displayTitle: 'b2' }
+  assert.equal(await ctx.addSingleItemToQueue({ libraryItemId: 'local_b2', episodeId: null, localLibraryItem: { id: 'local_b2' } }), false)
+  assert.equal(native.writes.length, 0)
+  // Played alone, it hands no device id on as a server id
+  ctx.currentPlaybackSession = null
+  await ctx.addSingleItemToQueue({ libraryItemId: 'local_b2', episodeId: null, localLibraryItem: { id: 'local_b2' } })
+  assert.equal(ctx.emitted.at(-1)[1].serverLibraryItemId, null)
+})
+
+test('Add to Playlist in the shared menu needs the server: offline it is disabled, labeled and does nothing', async () => {
+  const source = (await readFile(new URL('../components/app/AudioPlayerContainer.vue', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
+  const sandbox = { CellularPermissionHelpers: {} }
+  vm.runInNewContext(source.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replace('export default', 'globalThis.component ='), sandbox)
+  for (const online of [true, false]) {
+    const commits = []
+    const view = { queueActionTarget: { entry: {}, playlistItem: { libraryItem: { id: 'b1' } } }, $strings: { LabelRequiresServer: 'Requires the server' }, $store: { getters: { getIsServerOnline: online }, commit: (...c) => commits.push(c) } }
+    const item = sandbox.component.computed.queueActionItems.call(view).find((i) => i.value === 'playlist')
+    assert.deepEqual([item.disabled, item.subtext], online ? [undefined, undefined] : [true, 'Requires the server'])
+    await sandbox.component.methods.queueActionSelected.call(view, 'playlist')
+    assert.equal(commits.length, online ? 2 : 0)
+  }
 })
 
 test('the queue entry for an item or episode follows the same identity rules as its menu', () => {

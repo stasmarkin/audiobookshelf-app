@@ -398,7 +398,7 @@ test('an item queued with Play Next is persisted and shows in Up Next after the 
   const episode = { libraryItemId: 'podX', episodeId: 'e7', localLibraryItem: null, displayTitle: 'Episode seven' }
   assert.equal(await first.playNextSingleItem(episode), true)
   assert.equal(native.items.length, 14)
-  assert.deepEqual(plain(native.items[4]), { libraryItemId: 'podX', episodeId: 'e7' })
+  assert.deepEqual(plain(native.items[4]), { libraryItemId: 'podX', episodeId: 'e7', serverConnectionConfigId: 'server' })
   assert.equal(native.currentIndex, 3)
   assert.equal(first.$store.state.playbackQueue.items[4].displayTitle, 'Episode seven')
   assert.equal(JSON.parse(prefs.data.playbackQueue).items[4].displayTitle, 'Episode seven', 'the display copy was saved with the insert')
@@ -502,11 +502,15 @@ test('after a sign-out a recreated UI shows no queue, even for a downloaded item
 })
 
 test('every way of signing out goes through the one action that clears the queue', async () => {
-  for (const path of ['../pages/account.vue', '../components/app/SideDrawer.vue', '../layouts/default.vue', '../plugins/authRenewal.js']) {
+  for (const path of ['../pages/account.vue', '../components/app/SideDrawer.vue', '../layouts/default.vue']) {
     const source = await read(path)
     assert.match(source, /dispatch\('user\/logout'\)/, path)
     assert.doesNotMatch(source, /\$db\.logout\(/, `${path} must not sign out natively on its own`)
   }
+  // A refused refresh is not a sign-out (offline-first): the account stays, so its queue does too
+  const renewal = await read('../plugins/authRenewal.js')
+  assert.match(renewal, /dispatch\('user\/revokeSession'\)/)
+  assert.doesNotMatch(renewal, /\$db\.logout\(/)
   const store = await read('../store/user.js')
   assert.match(store, /commit\('clearPlaybackQueue', null, \{ root: true \}\)[\s\S]*?AbsAudioPlayer\.clearPlaylistQueue\(\)[\s\S]*?await this\.\$db\.logout\(\)/)
   // Restoring a streamed session or its queue is refused for another server (native), and a server entry is only ever

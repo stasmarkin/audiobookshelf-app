@@ -225,7 +225,7 @@ test('open search re-runs after the catalog changes', async () => {
 
 /** A search card's computed values and click over a fake store. */
 async function searchCard(path, props, serverState) {
-  const component = new Function('requiresServer', scriptOf(await read(path)))(requiresServer)
+  const component = new Function('requiresServer', 'queueActions', scriptOf(await read(path)))(requiresServer, {})
   const toasts = []
   const view = { ...props, $store: { state: { serverState }, getters: { 'libraries/getBookCoverAspectRatio': 1.6, getIsServerOnline: serverState === 'online' } }, $toast: { info: (m) => toasts.push(m) }, $strings: { LabelNotAvailableOffline: 'Not available offline' } }
   for (const part of [...(component.mixins || []), component]) {
