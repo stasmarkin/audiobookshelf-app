@@ -153,6 +153,21 @@ class SleepTimerQueueTest {
     assertFalse(running())
   }
 
+  @Test fun aShakeWhileTheNextItemStillLoadsStartsItPlaying() {
+    f.ended(f.streamed("a"), entry("a"), entry("b"))
+    load(service.currentPlaybackSession!!)
+    startPlaying()
+    assertTrue(timer.setManualSleepTimer(service.currentPlaybackSession!!.id, 0L, true))
+    f.playing = false
+    f.playbackState = Player.STATE_ENDED
+    f.position = 600_000L
+    PlayerListener(service).onEvents(service.currentPlayer, stateChanged())
+    timer.handleShake()
+    f.answer(f.streamed("b"))
+    assertTrue(f.prepared.single().playWhenReady)
+    assertFalse(running())
+  }
+
   @Test fun aTickSkippedAtHigherSpeedLoadsTheNextItemPaused() {
     f.ended(f.streamed("a"), entry("a"), entry("b"))
     load(service.currentPlaybackSession!!)

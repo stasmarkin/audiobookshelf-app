@@ -264,6 +264,34 @@ class QueueAdvanceTest {
     assertFalse("an explicit Play treats the timer as usual", service.isQueueAdvance)
   }
 
+  @Test fun pauseDuringAnAdvanceLoadsTheNextEpisodePaused() {
+    queueAB()
+    service.advancePlaylistQueue()
+    service.pause()
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+    assertFalse(service.isQueueAdvance)
+
+    f.prepared.clear()
+    queueAB()
+    service.advancePlaylistQueue()
+    service.pause()
+    service.play()
+    f.answer(b)
+    assertTrue(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun aSessionThatArrivesAfterTheAdvanceWasCanceledIsClosed() {
+    val closed = mutableListOf<String>()
+    service.closeUnusedSession = { closed += it }
+    queueAB()
+    service.advancePlaylistQueue()
+    service.seekPlayer(100_000L)
+    f.answer(b)
+    assertTrue(f.prepared.isEmpty())
+    assertEquals(listOf(b.id), closed)
+  }
+
   @Test fun cellularDataIsCheckedBeforeEveryRetry() {
     queueAB()
     service.advancePlaylistQueue()

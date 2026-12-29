@@ -386,7 +386,8 @@ constructor(private val playerNotificationService: PlayerNotificationService) {
       if (wouldStopAtReachedEnd(sleepTimerLength)) {
         // A shake still continues playback, only without a timer
         sleepTimerFinishedAt = 0L
-        play()
+        // The service's Play: the item may have ended, with the next one still loading
+        playerNotificationService.play()
         return
       }
 

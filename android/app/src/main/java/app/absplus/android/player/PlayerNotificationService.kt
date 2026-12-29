@@ -169,8 +169,8 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   private var advanceAttempt = 0
   private var isAdvancing = false
   private var advanceOrigin: PlaylistQueueItem? = null
-  // Play pressed while a paused advance is still loading
-  private var isPlayRequestedDuringAdvance = false
+  // Play or Pause pressed while the next item is still loading; the last one wins
+  private var playRequestDuringAdvance: Boolean? = null
   private var isPreparingQueuedItem = false
   /** The item being prepared follows the previous one by itself, so a running sleep timer carries on. */
   var isQueueAdvance = false
@@ -929,7 +929,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
       return
     }
     isAdvancing = true
-    isPlayRequestedDuringAdvance = false
+    playRequestDuringAdvance = null
     advanceOrigin = playlistQueue.getOrNull(playlistQueueIndex)
     advanceToNext(++advanceAttempt, playWhenReady)
   }
@@ -1048,6 +1048,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     requestQueueSession(nextItem) { session ->
       mainHandler.post {
         if (!isCurrentAdvance(attempt, nextItem)) {
+          if (session != null && session.id != currentPlaybackSession?.id) closeUnusedSession(session.id)
           dropAdvance(attempt)
           releaseLocks()
         } else if (session != null && !mayStreamQueued()) {
@@ -1075,12 +1076,13 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
 
   private fun prepareQueued(session: PlaybackSession, playWhenReady: Boolean, playbackRate: Float) {
     isAdvancing = false
+    val startPlaying = playRequestDuringAdvance ?: playWhenReady
     // A paused item starts later by an ordinary Play, which treats the timer as usual
-    isQueueAdvance = playWhenReady
+    isQueueAdvance = playWhenReady && startPlaying
     PlayerListener.lazyIsPlaying = false
     isPreparingQueuedItem = true
     try {
-      prepareQueuedSession(session, playWhenReady || isPlayRequestedDuringAdvance, playbackRate)
+      prepareQueuedSession(session, startPlaying, playbackRate)
     } finally {
       isPreparingQueuedItem = false
     }
@@ -1448,7 +1450,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
         seekPlayer(0L)
       } else if (isAdvancing) {
         DLog.d(tag, "Play received while the next item is being prepared")
-        isPlayRequestedDuringAdvance = true
+        playRequestDuringAdvance = true
         return
       } else if (hasQueuedNext()) {
         // The queue stopped here (cellular data, server, sleep timer): Play moves on
@@ -1584,7 +1586,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
   }
 
   fun pause() {
-    isPlayRequestedDuringAdvance = false
+    playRequestDuringAdvance = false
     currentPlayer.pause()
   }
 
