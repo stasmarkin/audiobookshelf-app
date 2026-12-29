@@ -313,6 +313,22 @@ class QueueAdvanceTest {
     assertFalse(f.prepared.single().playWhenReady)
   }
 
+  @Test fun aPendingPlayThatIsPausedFromOutsideIsReportedToTheUi() {
+    val unplug = {
+      f.ctx.sendBroadcast(android.content.Intent(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+      f.idle()
+    }
+    for (pause in listOf({ service.pause() }, unplug)) {
+      queueAB()
+      service.advancePlaylistQueue(playWhenReady = false)
+      service.play()
+      f.events.clear()
+      pause()
+      assertEquals(listOf<Any?>(false), f.events.filter { it.first == "onPlayingUpdate" }.map { it.second })
+      service.playlistQueue = emptyList()
+    }
+  }
+
   @Test fun unpluggedHeadphonesWhileLoadingLeaveTheNextEpisodePaused() {
     queueAB()
     service.advancePlaylistQueue()

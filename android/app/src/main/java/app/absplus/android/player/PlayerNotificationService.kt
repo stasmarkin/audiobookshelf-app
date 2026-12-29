@@ -619,7 +619,7 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
         if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
           DLog.d(tag, "ACTION_AUDIO_BECOMING_NOISY received — ensuring player is paused")
           // The next item may still be loading: it must not start on the speaker
-          playRequestDuringAdvance = false
+          pauseAdvance()
           try {
             if (mPlayer.playWhenReady) {
               mPlayer.playWhenReady = false
@@ -1588,8 +1588,15 @@ class PlayerNotificationService : MediaBrowserServiceCompat() {
     onMediaButtonHandled()
   }
 
-  fun pause() {
+  // The player never started, so it reports no change: a UI already showing Play as pressed has to be told
+  private fun pauseAdvance() {
+    val wasPending = isPlayPending()
     playRequestDuringAdvance = false
+    if (wasPending) clientEventEmitter?.onPlayingUpdate(false)
+  }
+
+  fun pause() {
+    pauseAdvance()
     currentPlayer.pause()
   }
 
