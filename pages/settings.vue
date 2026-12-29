@@ -99,6 +99,13 @@
       </div>
       <p class="pl-4">Ask before streaming incomplete series/collections/playlists</p>
     </div>
+    <div v-if="isAndroid" class="flex items-center py-3">
+      <div class="w-10 flex justify-center" @click="podcastAutoplayNext = !podcastAutoplayNext">
+        <ui-toggle-switch v-model="podcastAutoplayNext" />
+      </div>
+      <p class="pl-4">{{ $strings.LabelPodcastAutoplayNext }}</p>
+      <span class="material-symbols text-xl ml-2" @click.stop="showInfo('podcastAutoplayNext')">info</span>
+    </div>
 
     <div v-if="isAndroid" class="py-3">
       <label for="external-media-navigation" class="block mb-2">{{ $strings.LabelExternalMediaControls }}</label>
@@ -413,6 +420,10 @@ export default {
           name: this.$strings.LabelDisableShakeToReset,
           message: this.$strings.LabelDisableShakeToResetHelp
         },
+        podcastAutoplayNext: {
+          name: this.$strings.LabelPodcastAutoplayNext,
+          message: this.$strings.LabelPodcastAutoplayNextHelp
+        },
         autoSleepTimer: {
           name: this.$strings.LabelAutoSleepTimer,
           message: this.$strings.LabelAutoSleepTimerHelp
@@ -527,6 +538,14 @@ export default {
     }
   },
   computed: {
+    podcastAutoplayNext: {
+      get() {
+        return this.$store.getters['user/getUserSetting']('podcastAutoplayNext') !== false
+      },
+      set(val) {
+        this.$store.dispatch('user/updateUserSettings', { podcastAutoplayNext: val })
+      }
+    },
     podcastEpisodesOrderBy: {
       get() {
         return this.$store.getters['user/getUserSetting']('podcastEpisodesOrderBy') || 'publishedAt'

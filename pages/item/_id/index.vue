@@ -185,6 +185,7 @@ import { Dialog } from '@capacitor/dialog'
 import { AbsFileSystem, AbsDownloader } from '@/plugins/capacitor'
 import { getAverageColorFromCoverUrl } from '@/utils/coverAverageColor'
 import { podcastSortOverrideKey, resolvePodcastEpisodeSort, sortPodcastEpisodes } from '@/utils/podcastEpisodes'
+import { pickPodcastEpisode } from '@/utils/podcastQueue'
 import coverPresentation from '@/theme/coverPresentation'
 import cellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
 import { downloadState, DownloadState } from '@/utils/downloadState'
@@ -608,23 +609,34 @@ export default {
       if (this.playerIsStartingPlayback || this.playDisabled) return
 
       if (this.isPodcast) {
-        // Next episode and the auto-advance queue follow the same order as the episode list
-        const { orderBy, desc } = resolvePodcastEpisodeSort(this.$store.state.user.settings, podcastSortOverrideKey(this.libraryItem, this.isLocal), this.podcastType)
-        const episodes = sortPodcastEpisodes(this.playableEpisodes, orderBy, desc)
-
-        const startIndex = episodes.findIndex((ep) => {
-          var podcastProgress = null
-          if (!this.isLocal) {
-            podcastProgress = this.$store.getters['user/getUserMediaProgress'](this.libraryItemId, ep.id)
-          } else {
-            podcastProgress = this.$store.getters['globals/getLocalMediaProgressById'](this.libraryItemId, ep.id)
-          }
-          return !podcastProgress?.isFinished
-        })
-
-        const episode = startIndex >= 0 ? episodes[startIndex] : episodes[0]
-        // All caught up (or nothing has progress yet) - just play this one episode, no queue.
-        const remainingEpisodes = startIndex >= 0 ? episodes.slice(startIndex) : [episode]
+        const isAndroid = this.$platform === 'android'
+        const filter = this.$store.getters['user/getUserSetting']('podcastEpisodesFilterBy') || 'incomplete'
+        let episode = null
+        let withQueue = false
+        if (isAndroid) {
+          // Plays what the episode list shows, in its order
+          const pick = pickPodcastEpisode({
+            // Away from the server only the downloaded episodes can play
+            libraryItem: { ...this.libraryItem, media: { ...this.libraryItem.media, episodes: this.playableEpisodes } },
+            localLibraryItem: this.localLibraryItem,
+            isLocal: this.isLocal,
+            settings: this.$store.state.user.settings,
+            getServerProgress: (libraryItemId, episodeId) => this.$store.getters['user/getUserMediaProgress'](libraryItemId, episodeId),
+            getLocalProgress: (libraryItemId, episodeId) => this.$store.getters['globals/getLocalMediaProgressById'](libraryItemId, episodeId),
+            filter
+          })
+          episode = this.episodes.find((ep) => ep.id === pick?.episodeId)
+          withQueue = !!pick?.withQueue && this.$store.getters['user/getUserSetting']('podcastAutoplayNext') !== false
+        } else {
+          const { orderBy, desc } = resolvePodcastEpisodeSort(this.$store.state.user.settings, podcastSortOverrideKey(this.libraryItem, this.isLocal), this.podcastType)
+          const episodes = sortPodcastEpisodes(this.playableEpisodes, orderBy, desc)
+          episode =
+            episodes.find((ep) => {
+              const podcastProgress = this.isLocal ? this.$store.getters['globals/getLocalMediaProgressById'](this.libraryItemId, ep.id) : this.$store.getters['user/getUserMediaProgress'](this.libraryItemId, ep.id)
+              return !podcastProgress?.isFinished
+            }) || episodes[0]
+        }
+        if (!episode) return
 
         const episodeId = episode.id
 
@@ -636,45 +648,20 @@ export default {
         }
         const serverEpisodeId = !this.isLocal ? episodeId : localEpisode?.serverEpisodeId || null
 
-        // Queue the remaining unfinished episodes so playback auto-advances through the podcast,
-        // same as the series/collection Play buttons already do. Shaped like playlist items
-        // ({libraryItemId, episodeId, libraryItem, episode, localLibraryItem, localEpisode}) so
-        // the queue UI and native advancement work with zero changes on that side.
-        // NOTE: for a purely local episode with no connected server copy (this.isLocal with no
-        // serverLibraryItemId), queueItemDisplay() falls back to the parent podcast's title for
-        // every queued row instead of each episode's own title - cosmetic only, playback and
-        // advancement themselves are unaffected. Revisit if this confuses offline-only users.
-        const queueItems = remainingEpisodes.map((ep) => {
-          let epLocalEpisode = null
-          if (this.hasLocal && !this.isLocal) {
-            epLocalEpisode = this.localLibraryItem.media.episodes.find((le) => le.serverEpisodeId == ep.id)
-          } else if (this.isLocal) {
-            epLocalEpisode = ep
-          }
-          return {
-            libraryItemId: !this.isLocal ? this.libraryItemId : this.serverLibraryItemId || this.libraryItemId,
-            episodeId: !this.isLocal ? ep.id : epLocalEpisode?.serverEpisodeId || ep.id,
-            libraryItem: !this.isLocal ? this.libraryItem : null,
-            episode: !this.isLocal ? ep : null,
-            // Only pair with the local podcast item when this specific episode is also
-            // downloaded - otherwise nativeQueueItems() sees a truthy localLibraryItem with no
-            // localEpisode and resolves to the local item with a null episode id, which native
-            // then plays as every downloaded episode of the podcast concatenated together.
-            localLibraryItem: epLocalEpisode ? this.localLibraryItem : null,
-            localEpisode: epLocalEpisode
-          }
-        })
-        const queueSource = queueItems.length > 1 ? { sourceType: 'podcast', sourceId: this.libraryItemId, items: queueItems } : null
+        let queueRequest = {}
+        if (isAndroid) {
+          queueRequest = withQueue ? { queueSource: { sourceType: 'podcast', sourceId: this.libraryItemId, libraryItem: this.libraryItem, localLibraryItem: this.localLibraryItem, isLocal: this.isLocal, filter } } : { singleEpisode: true }
+        }
 
         this.episodeStartingPlayback = serverEpisodeId
         this.$store.commit('setPlayerIsStartingPlayback', serverEpisodeId)
         if (serverEpisodeId && this.serverLibraryItemId && this.isCasting) {
           // If casting and connected to server for local library item then send server library item id
-          this.$eventBus.$emit('play-item', { libraryItemId: this.serverLibraryItemId, episodeId: serverEpisodeId, queueSource })
+          this.$eventBus.$emit('play-item', { libraryItemId: this.serverLibraryItemId, episodeId: serverEpisodeId, ...queueRequest })
         } else if (localEpisode) {
-          this.$eventBus.$emit('play-item', { libraryItemId: this.localLibraryItem.id, episodeId: localEpisode.id, serverLibraryItemId: this.serverLibraryItemId, serverEpisodeId, queueSource })
+          this.$eventBus.$emit('play-item', { libraryItemId: this.localLibraryItem.id, episodeId: localEpisode.id, serverLibraryItemId: this.serverLibraryItemId, serverEpisodeId, ...queueRequest })
         } else {
-          this.$eventBus.$emit('play-item', { libraryItemId: this.libraryItemId, episodeId, queueSource })
+          this.$eventBus.$emit('play-item', { libraryItemId: this.libraryItemId, episodeId, ...queueRequest })
         }
       } else {
         // Audiobook

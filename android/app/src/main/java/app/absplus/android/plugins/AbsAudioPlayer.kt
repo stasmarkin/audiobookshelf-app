@@ -96,6 +96,12 @@ class AbsAudioPlayer : Plugin() {
           emit("onPlaybackFailed", errorMessage)
         }
 
+        override fun onQueueAdvanceStopped(reason: String) {
+          // The UI rereads the native queue when it returns, and a toast would be stale by then
+          if (!isInForeground) return
+          notifyListeners("onQueueAdvanceStopped", JSObject().put("reason", reason))
+        }
+
         override fun onMediaPlayerChanged(mediaPlayer:String) {
           emit("onMediaPlayerChanged", mediaPlayer)
         }
@@ -347,8 +353,9 @@ class AbsAudioPlayer : Plugin() {
 
   @PluginMethod
   fun playPlayer(call: PluginCall) {
+    val restartIfEnded = call.getBoolean("restartIfEnded") == true
     Handler(Looper.getMainLooper()).post {
-      playerNotificationService.play()
+      playerNotificationService.play(restartIfEnded)
       call.resolve()
     }
   }

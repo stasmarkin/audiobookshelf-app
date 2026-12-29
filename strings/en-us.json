@@ -366,6 +366,8 @@
   "LabelPlaybackSpeed": "Playback Speed",
   "LabelPlaybackTranscode": "Transcode",
   "LabelPodcast": "Podcast",
+  "LabelPodcastAutoplayNext": "Play the next podcast episode automatically",
+  "LabelPodcastAutoplayNextHelp": "When an episode ends, the next one in the podcast's episode order starts. Finished episodes are skipped.",
   "LabelPodcastEpisodesSort": "Podcast episodes sort",
   "LabelPodcasts": "Podcasts",
   "LabelPreventIndexing": "Prevent your feed from being indexed by iTunes and Google podcast directories",

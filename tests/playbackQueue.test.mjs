@@ -6,7 +6,7 @@ import vm from 'node:vm'
 const helperSource = await readFile(new URL('../utils/playbackQueue.js', import.meta.url), 'utf8')
 const helpers = await import(`data:text/javascript;base64,${Buffer.from(helperSource).toString('base64')}`)
 const queueItemPayloadOf = helpers.queueItemPayload
-const { buildQueueSourceItems, downloadedBookItems, fetchSeriesBooks, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueEntryForItem, queueItemDisplay, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem } = helpers
+const { buildQueueSourceItems, downloadedBookItems, fetchSeriesBooks, insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, queueEntryForItem, queueItemDisplay, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, takeAutoItem: takeAuto, pruneAutoItems: prune, queueDisplayFromNative, queueEntryKeys } = helpers
 
 const book = (id) => ({ id, mediaType: 'book', media: { numTracks: 1 } })
 // Queue entry as the Play controls build it: server identity plus the local copy when one is complete.
@@ -747,6 +747,13 @@ test('the queue entry for an item or episode follows the same identity rules as 
   assert.deepEqual(nativeQueueItems([queueEntryForItem(downloaded, null, false)]), [{ libraryItemId: 'local_b1', episodeId: null }])
 })
 
+test('an episode that is not downloaded is queued by its server id even when its podcast has downloads', () => {
+  const podcast = { id: 'pod1', mediaType: 'podcast', localLibraryItem: { id: 'local_pod1' }, media: { metadata: { title: 'Pod' } } }
+  const entry = queueEntryForItem(podcast, { id: 'ep3', title: 'Three', localEpisode: null })
+  assert.deepEqual(nativeQueueItems([entry]), [{ libraryItemId: 'pod1', episodeId: 'ep3' }])
+  assert.equal(entry.localLibraryItem, null)
+})
+
 test('every surface sends Play Next and Add to Queue through the shared events and has labeled controls', async () => {
   const read = async (path) => (await readFile(new URL(path, import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
   const container = await read('../components/app/AudioPlayerContainer.vue')
@@ -781,6 +788,7 @@ test('every surface sends Play Next and Add to Queue through the shared events a
   // The item and episode menus, and the playlist rows through the item menu, offer both actions
   const itemMenu = await read('../components/modals/ItemMoreMenuModal.vue')
   assert.match(itemMenu, /value: 'playNext'/)
+  assert.match(itemMenu, /return queueEntryForItem\(this\.libraryItem, this\.episode, this\.isConnectedToServer\)/)
   assert.match(itemMenu, /\$emit\('play-next', this\.queueEntry\)/)
   assert.match(itemMenu, /\$emit\('add-to-queue', this\.queueEntry\)/)
   const episodePage = await read('../pages/item/_id/_episode/index.vue')
@@ -788,4 +796,25 @@ test('every surface sends Play Next and Add to Queue through the shared events a
   assert.match(episodePage, /\$emit\('add-to-queue', this\.queueEntry\)/)
   // A podcast series is not an episode: the series cards and the series-level menu never queue
   assert.doesNotMatch(await read('../components/cards/LazySeriesCard.vue'), /show-queue-actions/)
+})
+
+test('autoplay entries stay behind what the user queues, and only waiting ones are moved or dropped', () => {
+  const entry = (episodeId, extra = {}) => ({ libraryItemId: 'p', episodeId, ...extra })
+  const list = (items) => items.map((item) => item.episodeId).join(' ')
+  const items = [entry('A'), entry('M'), entry('B', { auto: true }), entry('C', { auto: true, keepFinished: true })]
+
+  assert.equal(list(insertQueueItem(items, 0, entry('X'), 'end')), 'A M X B C')
+  assert.equal(list(insertQueueItem([items[0], items[2]], 0, entry('X'), 'end')), 'A X B')
+  assert.equal(list(insertQueueItem(items, 0, entry('X'), 'next')), 'A X M B C')
+  assert.equal(list(insertQueueItem([entry('A'), entry('M')], 0, entry('X'), 'end')), 'A M X')
+
+  assert.equal(list(insertQueueItem(items, 0, [entry('X'), entry('Y')], 'end')), 'A M X Y B C')
+  assert.equal(list(takeAuto(items, 0, [entry('B'), entry('C')])), 'A M')
+  assert.equal(list(takeAuto(items, 0, entry('B'))), 'A M C')
+  assert.equal(list(takeAuto(items, 2, entry('B'))), 'A M B C', 'the playing entry stays')
+  assert.equal(list(takeAuto(items, 0, entry('M'))), 'A M B C', 'the user’s entry stays')
+
+  assert.equal(list(prune(items, 0, { isFinished: () => true })), 'A M C')
+  assert.equal(list(prune(items, 0, { isFinished: () => false, dropAll: true })), 'A M')
+  assert.equal(prune(items, 0, { isFinished: () => false }), null)
 })

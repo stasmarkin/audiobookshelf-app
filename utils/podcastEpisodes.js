@@ -18,6 +18,15 @@ export function sortPodcastEpisodes(episodes, sortKey, sortDesc) {
   })
 }
 
+// The episode list's filter; the autoplay queue uses it too, so what is seen is what plays
+export function episodeMatchesFilter(filterKey, { progress, isDownloaded }) {
+  if (filterKey === 'downloaded') return !!isDownloaded
+  if (filterKey === 'incomplete') return !progress?.isFinished
+  if (filterKey === 'complete') return !!progress?.isFinished
+  if (filterKey === 'inProgress') return !!progress && !progress.isFinished
+  return true
+}
+
 // A local item shares the override of its server item (if known), so online and offline pages sort alike
 export function podcastSortOverrideKey(libraryItem, isLocal) {
   if (!libraryItem) return null

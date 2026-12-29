@@ -27,7 +27,7 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
     DLog.d(tag, "ON PLAY MEDIA SESSION COMPAT")
     // Android Auto's Play with nothing to resume starts the latest started item; a headset or the widget stays a no-op
     val fromAuto = isAutoController(playerNotificationService.mediaSession.currentControllerInfo.packageName)
-    playerNotificationService.play(if (fromAuto) ({ startFirstPlayable { playerNotificationService.onMediaButtonHandled() } }) else null)
+    playerNotificationService.play(nothingToRestore = if (fromAuto) ({ startFirstPlayable { playerNotificationService.onMediaButtonHandled() } }) else null)
   }
 
   private fun startFirstPlayable(onNothing: () -> Unit = {}) {
@@ -177,7 +177,7 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
             DLog.d(tag, "handleCallMediaButton: Media Play/Pause")
             // With no prepared session, play() restores the last session (see restoreLastPlaybackSession)
 
-            if (playerNotificationService.mPlayer.isPlaying) {
+            if (playerNotificationService.mPlayer.isPlaying || playerNotificationService.isPlayPending()) {
               if (0 == mediaButtonClickCount) playerNotificationService.pause()
               handleMediaButtonClickCount()
             } else {
@@ -196,7 +196,7 @@ class MediaSessionCallback(var playerNotificationService:PlayerNotificationServi
           KeyEvent.KEYCODE_HEADSETHOOK -> {
             DLog.d(tag, "handleCallMediaButton: Headset Hook")
             if (0 == mediaButtonClickCount) {
-              if (playerNotificationService.mPlayer.isPlaying)
+              if (playerNotificationService.mPlayer.isPlaying || playerNotificationService.isPlayPending())
                 playerNotificationService.pause()
               else
                 playerNotificationService.play()
