@@ -241,8 +241,9 @@ export async function resolvePlaybackQueue(context, payload) {
 // `isConnectedToServer` only matters for a downloaded item (isLocal): its server identity is usable only on that server.
 export function queueEntryForItem(libraryItem, episode = null, isConnectedToServer = true) {
   const isLocal = !!libraryItem?.isLocal
-  const localLibraryItem = isLocal ? libraryItem : libraryItem?.localLibraryItem || null
   const localEpisode = episode ? (isLocal ? episode : episode.localEpisode || null) : null
+  // The local podcast without a local episode would play all its downloaded episodes as one item
+  const localLibraryItem = isLocal ? libraryItem : ((!episode || localEpisode) && libraryItem?.localLibraryItem) || null
   const serverLibraryItemId = !isLocal ? libraryItem?.id : isConnectedToServer ? libraryItem?.libraryItemId : null
   const serverEpisodeId = !episode ? null : !isLocal ? episode.id : isConnectedToServer ? episode.serverEpisodeId : null
   const metadata = libraryItem?.media?.metadata || {}

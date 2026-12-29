@@ -684,6 +684,13 @@ test('the queue entry for an item or episode follows the same identity rules as 
   assert.deepEqual(nativeQueueItems([queueEntryForItem(downloaded, null, false)]), [{ libraryItemId: 'local_b1', episodeId: null }])
 })
 
+test('an episode that is not downloaded is queued by its server id even when its podcast has downloads', () => {
+  const podcast = { id: 'pod1', mediaType: 'podcast', localLibraryItem: { id: 'local_pod1' }, media: { metadata: { title: 'Pod' } } }
+  const entry = queueEntryForItem(podcast, { id: 'ep3', title: 'Three', localEpisode: null })
+  assert.deepEqual(nativeQueueItems([entry]), [{ libraryItemId: 'pod1', episodeId: 'ep3' }])
+  assert.equal(entry.localLibraryItem, null)
+})
+
 test('every surface sends Play Next and Add to Queue through the shared events and has labeled controls', async () => {
   const read = async (path) => (await readFile(new URL(path, import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
   const container = await read('../components/app/AudioPlayerContainer.vue')
