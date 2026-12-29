@@ -401,7 +401,8 @@ export default {
     // Play Next ('next') and Add to Queue ('end') for one audiobook or episode. The playing item, its position, speed
     // and session are never touched: only the queue list changes. With nothing playing the item is simply played.
     async queueSingleItem(item, position) {
-      if (!this.currentPlaybackSession) {
+      // A queue that waits for the server has no session yet, but it is not "nothing playing"
+      if (!this.currentPlaybackSession && !(this.playbackQueue && this.$store.state.playerAwaitingServer)) {
         // Nothing playing - a queue with nothing playing isn't a meaningful state, just play it.
         this.$eventBus.$emit('play-item', queueItemPayload(item))
         return false

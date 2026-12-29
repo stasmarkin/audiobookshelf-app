@@ -2,9 +2,11 @@ const isLocalId = (id) => typeof id === 'string' && id.startsWith('local')
 
 // The device copy's ids of a queue item (what older versions handed to native, and what a page that knows the copy plays)
 function deviceQueueItem(item) {
+  // The podcast's copy without this episode is not a copy of it
+  const copy = item.episodeId && !item.localEpisode ? null : item.localLibraryItem
   return {
-    libraryItemId: item.localLibraryItem?.id || item.libraryItemId,
-    episodeId: item.localLibraryItem ? item.localEpisode?.id || null : item.episodeId || null
+    libraryItemId: copy?.id || item.libraryItemId,
+    episodeId: copy ? item.localEpisode?.id || null : item.episodeId || null
   }
 }
 
@@ -211,7 +213,7 @@ export function queueFromNativeForSession(native, session) {
   const index = native?.currentIndex
   if (!items?.length || !Number.isInteger(index) || index < 0 || index >= items.length) return null
   if (!queueItemMatchesSession(items[index], session)) return null
-  const entries = items.map((nativeItem, i) => (i === index ? sessionToQueueItem(session) : { ...nativeItem, episodeId: nativeItem.episodeId || null }))
+  const entries = items.map((nativeItem, i) => ({ ...nativeItem, episodeId: nativeItem.episodeId || null, ...(i === index ? sessionToQueueItem(session) : {}) }))
   return { sourceType: 'adhoc', sourceId: null, items: entries, currentIndex: index }
 }
 

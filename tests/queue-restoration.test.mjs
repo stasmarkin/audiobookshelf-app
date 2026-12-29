@@ -510,6 +510,7 @@ test('every way of signing out goes through the one action that clears the queue
   // A refused refresh is not a sign-out (offline-first): the account stays, so its queue does too
   const renewal = await read('../plugins/authRenewal.js')
   assert.match(renewal, /dispatch\('user\/revokeSession'\)/)
+  assert.doesNotMatch(renewal, /dispatch\('user\/logout'\)/)
   assert.doesNotMatch(renewal, /\$db\.logout\(/)
   const store = await read('../store/user.js')
   assert.match(store, /commit\('clearPlaybackQueue', null, \{ root: true \}\)[\s\S]*?AbsAudioPlayer\.clearPlaylistQueue\(\)[\s\S]*?await this\.\$db\.logout\(\)/)

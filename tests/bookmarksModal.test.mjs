@@ -104,7 +104,7 @@ test('the player passes the copy server only for a local session', async () => {
 
 test('signing in through the connect form hands the user to native and reloads this server bookmarks', async () => {
   const form = (await readFile(new URL('../components/connection/ServerConnectForm.vue', import.meta.url), 'utf8')).replace(/\r\n/g, '\n')
-  const sandbox = { console: { ...console, log: () => {}, error: () => {} } }
+  const sandbox = { console: { ...console, log: () => {}, error: () => {} }, AbsAudioPlayer: { clearPlaylistQueue: async () => calls.push(['native queue cleared']) } }
   const formScript = form.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '').replace('export default', 'globalThis.component =')
   vm.runInNewContext(formScript, sandbox)
   const calls = []
@@ -114,7 +114,8 @@ test('signing in through the connect form hands the user to native and reloads t
     serverConfig: { id: 'server-b', address: 'https://b.test.invalid' },
     serverConnectionConfigs: [config],
     deviceSettings: {},
-    $store: { commit: (type) => calls.push(['commit', type]) },
+    $store: { state: { activeServerConfigId: 'server-b' }, commit: (type) => calls.push(['commit', type]) },
+    $platform: 'android',
     $setServerLanguageCode() {},
     $isValidVersion: () => true,
     $db: { setServerConnectionConfig: async () => config },
@@ -133,6 +134,13 @@ test('signing in through the connect form hands the user to native and reloads t
     calls.filter(([kind]) => kind === 'applyServerEvent' || kind === 'reloadBookmarks'),
     [['applyServerEvent', { event: 'user_updated', payload: user, serverConfigId: 'server-b' }], ['reloadBookmarks']]
   )
+
+  // The queue stays for the same server and account, and never reaches another one (a revoked session has no sign-out)
+  const queueCleared = () => calls.filter(([kind, type]) => kind === 'native queue cleared' || type === 'clearPlaybackQueue').length
+  assert.equal(queueCleared(), 0)
+  ctx.$store.state.activeServerConfigId = 'server-a'
+  await sandbox.component.methods.setUserAndConnection.call(ctx, { user, userDefaultLibraryId: null, serverSettings: { version: '2.30.0', language: 'en-us' }, ereaderDevices: [] })
+  assert.equal(queueCleared(), 2, 'the display queue and the native one')
 })
 
 test('a downloaded copy of another server shows and follows that server bookmarks, not the store', async () => {

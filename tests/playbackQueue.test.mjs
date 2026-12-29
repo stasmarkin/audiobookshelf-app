@@ -741,6 +741,7 @@ test('with no display copy, a downloaded book playing by its server ids keeps th
   ctx.currentPlaybackSession = { libraryItemId: 'b1', episodeId: null, localLibraryItem: { id: 'local_b1', libraryItemId: 'b1', serverConnectionConfigId: 'other' }, displayTitle: 'b1' }
   assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1')), true)
   assert.deepEqual(ids(native.writes[0].items), ['b0', 'b1', 'podA/e1', 'b2'])
+  assert.deepEqual(native.writes[0].items[1], { libraryItemId: 'b1', episodeId: null, ino: '101', serverConnectionConfigId: 'other', expectedTracks: 3 }, 'the playing entry too')
   assert.deepEqual(native.writes[0].items[3], { libraryItemId: 'b2', episodeId: null, ino: '102', serverConnectionConfigId: 'other', expectedTracks: 3 })
 })
 
@@ -753,6 +754,25 @@ test('a copy known only by its device ids is the same queue item as its server e
   ctx.currentPlaybackSession = null
   await ctx.addSingleItemToQueue({ libraryItemId: 'local_b2', episodeId: null, localLibraryItem: { id: 'local_b2' } })
   assert.equal(ctx.emitted.at(-1)[1].serverLibraryItemId, null)
+})
+
+test('episodes that are not downloaded are separate items even when the podcast has a copy with other episodes', async () => {
+  const { ctx, native } = await playingQueue()
+  const streamed = (id) => ({ libraryItemId: 'podA', episodeId: id, localLibraryItem: { id: 'local_podA' }, localEpisode: null, displayTitle: id })
+  assert.equal(await ctx.addSingleItemToQueue(streamed('e2')), true)
+  assert.equal(await ctx.addSingleItemToQueue(streamed('e3')), true)
+  assert.deepEqual(ids(native.items).slice(-2), ['podA/e2', 'podA/e3'])
+  assert.deepEqual(plain(queueItemPayloadOf(streamed('e2'))), { libraryItemId: 'podA', episodeId: 'e2', serverLibraryItemId: 'podA', serverEpisodeId: 'e2' })
+})
+
+test('Play Next into a queue that waits for the server without a session keeps that queue', async () => {
+  const { ctx, native } = await playingQueue()
+  ctx.currentPlaybackSession = null
+  ctx.playbackQueue = ctx.$store.state.playbackQueue
+  ctx.$store.state.playerAwaitingServer = true
+  assert.equal(await ctx.playNextSingleItem(episodeEntry('podA', 'e1')), true)
+  assert.deepEqual(ids(native.items), ['b0', 'b1', 'b2', 'podA/e1', 'b3', 'b4'])
+  assert.deepEqual(ctx.emitted, [], 'nothing is played instead')
 })
 
 test('Add to Playlist in the shared menu needs the server: offline it is disabled, labeled and does nothing', async () => {
