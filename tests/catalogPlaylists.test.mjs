@@ -463,7 +463,7 @@ test('playlist edits are disabled offline and labeled', async () => {
 
   // The episode page's own menu
   const episodeSource = await read('../pages/item/_id/_episode/index.vue')
-  const episodeDef = componentDef(episodeSource, { requiresServer, cellularPermissionHelpers: {}, progressTarget: () => ({}), isCopyOfActiveServer: () => false, Capacitor: {}, Dialog: {}, AbsFileSystem: {}, AbsDownloader: {} })
+  const episodeDef = componentDef(episodeSource, { requiresServer, cellularPermissionHelpers: {}, progressTarget: () => ({}), isCopyOfActiveServer: () => false, queueEntryForItem: () => ({}), Capacitor: {}, Dialog: {}, AbsFileSystem: {}, AbsDownloader: {} })
   const episodePage = (serverState) => {
     const commits = []
     const getters = new Proxy({ getIsServerOnline: serverState === 'online' }, { get: (target, name) => (name in target ? target[name] : () => null) })
@@ -1004,7 +1004,7 @@ test('authors and latest still read again when the same library is announced aft
   await flush()
   assert.ok(reads.length > before, 'authors read again, now able to fall back to the server')
 
-  const latestDef = componentDef(await read('../pages/bookshelf/latest.vue'), { requiresServer, createDebouncer })
+  const latestDef = componentDef(await read('../pages/bookshelf/latest.vue'), { requiresServer, queueActions: {}, createDebouncer })
   const gets = []
   const latest = bind(latestDef, {
     $store: { state: { libraries: { currentLibraryId: 'pods' } }, getters: { 'libraries/getCurrentLibraryMediaType': 'podcast' } },

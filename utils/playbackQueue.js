@@ -2,9 +2,11 @@ const isLocalId = (id) => typeof id === 'string' && id.startsWith('local')
 
 // The device copy's ids of a queue item (what older versions handed to native, and what a page that knows the copy plays)
 function deviceQueueItem(item) {
+  // The podcast's copy without this episode is not a copy of it
+  const copy = item.episodeId && !item.localEpisode ? null : item.localLibraryItem
   return {
-    libraryItemId: item.localLibraryItem?.id || item.libraryItemId,
-    episodeId: item.localLibraryItem ? item.localEpisode?.id || null : item.episodeId || null
+    libraryItemId: copy?.id || item.libraryItemId,
+    episodeId: copy ? item.localEpisode?.id || null : item.episodeId || null
   }
 }
 
@@ -16,9 +18,9 @@ export function nativeQueueItems(items, activeServerConfigId = null) {
     const hasServerIds = item.libraryItemId && !isLocalId(item.libraryItemId) && !isLocalId(item.episodeId)
     if (!hasServerIds) return deviceQueueItem(item)
     const nativeItem = { libraryItemId: item.libraryItemId, episodeId: item.episodeId || null }
-    const ino = item.libraryItem?.ino || item.localLibraryItem?.ino
+    const ino = item.ino || item.libraryItem?.ino || item.localLibraryItem?.ino
     if (ino) nativeItem.ino = ino
-    const serverConnectionConfigId = item.localLibraryItem?.serverConnectionConfigId || activeServerConfigId
+    const serverConnectionConfigId = item.serverConnectionConfigId || item.localLibraryItem?.serverConnectionConfigId || activeServerConfigId
     if (serverConnectionConfigId) nativeItem.serverConnectionConfigId = serverConnectionConfigId
     const expectedTracks = expectedTracksOf(item)
     if (expectedTracks) nativeItem.expectedTracks = expectedTracks
@@ -85,8 +87,9 @@ export function queueDisplayFromNative(saved, native, session = null) {
 export function queueItemPayload(item) {
   const payload = {
     ...deviceQueueItem(item),
-    serverLibraryItemId: item.libraryItemId,
-    serverEpisodeId: item.episodeId || null
+    // A copy without a usable server (Local Media, another saved server) has only device ids
+    serverLibraryItemId: isLocalId(item.libraryItemId) ? null : item.libraryItemId,
+    serverEpisodeId: isLocalId(item.episodeId) ? null : item.episodeId || null
   }
   const expectedTracks = expectedTracksOf(item)
   if (expectedTracks) payload.expectedTracks = expectedTracks
@@ -183,9 +186,8 @@ export function sessionToQueueItem(session) {
 // Every identity an entry answers to: its device identity (the local copy when there is one) and its server identity.
 // A downloaded episode and the same episode streamed from the server are one queue item.
 export function queueEntryKeys(item) {
-  const device = nativeQueueItems([item])[0]
-  const keys = [`${device.libraryItemId}|${device.episodeId || ''}`]
-  if (item.libraryItemId) keys.push(`${item.libraryItemId}|${item.episodeId || ''}`)
+  const keys = [queueItemKey(deviceQueueItem(item))]
+  if (item.libraryItemId) keys.push(queueItemKey(item))
   return keys
 }
 
@@ -223,16 +225,14 @@ export function pruneAutoItems(items, currentIndex, { isFinished, dropAll = fals
   return kept.length === items.length ? null : kept
 }
 
-// A native queue the UI has no display copy of: kept as it is (bare ids) so an insert never drops what native holds.
-// Only when native's current entry is the playing session.
+// A native queue the UI has no display copy of: kept as it is (its ids, ino, server and track count) so an insert never
+// drops what native holds. Only when native's current entry is the playing session.
 export function queueFromNativeForSession(native, session) {
   const items = native?.items
   const index = native?.currentIndex
   if (!items?.length || !Number.isInteger(index) || index < 0 || index >= items.length) return null
-  const libraryItemId = session.localLibraryItem?.id || session.libraryItemId
-  const episodeId = session.localLibraryItem ? session.localEpisodeId || null : session.episodeId || null
-  if (items[index].libraryItemId !== libraryItemId || (items[index].episodeId || null) !== episodeId) return null
-  const entries = items.map((nativeItem, i) => (i === index ? sessionToQueueItem(session) : { libraryItemId: nativeItem.libraryItemId, episodeId: nativeItem.episodeId || null }))
+  if (!queueItemMatchesSession(items[index], session)) return null
+  const entries = items.map((nativeItem, i) => ({ ...nativeItem, episodeId: nativeItem.episodeId || null, ...(i === index ? sessionToQueueItem(session) : {}) }))
   return { sourceType: 'adhoc', sourceId: null, items: entries, currentIndex: index }
 }
 

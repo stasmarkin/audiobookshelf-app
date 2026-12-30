@@ -95,6 +95,7 @@
 import { Browser } from '@capacitor/browser'
 import { CapacitorHttp } from '@capacitor/core'
 import { Dialog } from '@capacitor/dialog'
+import { AbsAudioPlayer } from '@/plugins/capacitor'
 
 // TODO: when backend ready. See validateLoginFormResponse()
 //const requiredServerVersion = '2.5.0'
@@ -874,7 +875,13 @@ export default {
 
       this.serverConfig.version = serverSettings.version
 
+      const previousServerConfigId = this.$store.state.activeServerConfigId
       var serverConnectionConfig = await this.$db.setServerConnectionConfig(this.serverConfig)
+      // After a revoked session another account can sign in without a sign-out; the queue must not reach it
+      if (previousServerConfigId && previousServerConfigId !== serverConnectionConfig?.id) {
+        this.$store.commit('clearPlaybackQueue')
+        if (this.$platform === 'android') await AbsAudioPlayer.clearPlaylistQueue().catch((error) => console.error('[ServerConnectForm] Failed to clear the native queue', error))
+      }
 
       // Set the device language to match the servers if this is the first server connection
       if (!this.serverConnectionConfigs.length && serverSettings.language !== 'en-us') {

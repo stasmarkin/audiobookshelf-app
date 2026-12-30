@@ -10,6 +10,9 @@ import app.absplus.android.data.*
 import app.absplus.android.device.DeviceManager
 import app.absplus.android.managers.DbManager
 import app.absplus.android.player.PlayerNotificationService.PlaylistQueueItem
+import app.absplus.android.sync.ActiveServer
+import app.absplus.android.sync.ServerState
+import app.absplus.android.sync.SyncEngine
 import com.google.android.exoplayer2.PlaybackParameters
 import com.google.android.exoplayer2.Player
 import io.paperdb.Paper
@@ -33,6 +36,8 @@ class QueueFixture {
   var playing = false
   var position = 0L
   val playerCalls = mutableListOf<String>()
+  /** What AudioManager reports as playing media. */
+  val sounds = mutableSetOf<Any>()
   val requests = mutableListOf<Pair<PlaylistQueueItem, (PlaybackSession?) -> Unit>>()
   val prepared = mutableListOf<Prepared>()
   val events = mutableListOf<Pair<String, Any?>>()
@@ -74,6 +79,8 @@ class QueueFixture {
     service.clientEventEmitter = Proxy.newProxyInstance(
       PlayerNotificationService.ClientEventEmitter::class.java.classLoader, arrayOf(PlayerNotificationService.ClientEventEmitter::class.java)
     ) { _, method, args -> events += method.name to args?.firstOrNull(); null } as PlayerNotificationService.ClientEventEmitter
+    service.isQueueServerReady = { true }
+    service.mediaSounds = { sounds.toSet() }
     service.requestQueueSession = { item, done -> requests += item to done }
     service.prepareQueuedSession = { session, playWhenReady, _ ->
       prepared += Prepared(session, playWhenReady)
@@ -84,6 +91,8 @@ class QueueFixture {
 
   fun close() {
     service.sleepTimerManager.cancelSleepTimer()
+    // The created service starts the process-wide engine, which would write into the next tests' Paper
+    SyncEngine.resetForTest()
     Security.removeProvider(PROVIDER)
   }
 
@@ -91,10 +100,47 @@ class QueueFixture {
 
   fun idle(seconds: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
 
+  /** The start of a queue item reads its copies and progress off the main thread. */
+  fun settle() {
+    val deadline = System.nanoTime() + 5_000_000_000L
+    // An answer starts another job on the main looper, so the last one is looked up again each round
+    do { idle(); if (service.queueStartJob?.isActive == true) Thread.sleep(2) } while (service.queueStartJob?.isActive == true && System.nanoTime() < deadline)
+    check(service.queueStartJob?.isActive != true) { "the queue start did not finish" }
+    idle()
+  }
+
+  /** The server goes away before the next item is requested: the queue waits on it. */
+  fun serverAway() {
+    val config = ServerConnectionConfig("cfg", 0, "srv", "https://abs.test.invalid", null, "u", "user", "synthetic", null)
+    DeviceManager.deviceData.serverConnectionConfigs.add(config)
+    ActiveServer.init(ctx)
+    ActiveServer.remember("cfg")
+    service.isQueueServerReady = { false }
+  }
+
+  fun serverBack() {
+    service.isQueueServerReady = { true }
+    val action = service.awaiting.onServerState(ServerState.ONLINE, "cfg")
+    service.javaClass.declaredMethods.single { it.name == "perform" }.apply { isAccessible = true }.invoke(service, action)
+    settle()
+  }
+
+  fun advance(playWhenReady: Boolean = true) {
+    service.advancePlaylistQueue(playWhenReady)
+    settle()
+  }
+
+  fun play(restartIfEnded: Boolean = false) {
+    service.play(restartIfEnded)
+    settle()
+  }
+
+  fun playPause(): Boolean = service.playPause().also { settle() }
+
   /** Answers the latest server request; a null session is a failed request. */
   fun answer(session: PlaybackSession?) {
     requests.last().second(session)
-    idle()
+    settle()
   }
 
   fun onCellular(setting: StreamingUsingCellularSetting) {
@@ -105,7 +151,10 @@ class QueueFixture {
     shadowOf(connectivityManager).setNetworkCapabilities(connectivityManager.activeNetwork, capabilities)
   }
 
-  private fun track(duration: Double) = AudioTrack(1, 0.0, duration, "Synthetic", "/synthetic.wav", "audio/wav", null, true, "file", 1)
+  private val media by lazy { java.io.File(ctx.filesDir, "synthetic.wav").apply { writeText("synthetic") }.path }
+
+  private fun track(duration: Double) = AudioTrack(1, 0.0, duration, "Synthetic", media, "audio/wav",
+    FileMetadata("synthetic.wav", "wav", media, "synthetic.wav", 9), true, "file", 1)
 
   fun streamed(episodeId: String?, duration: Double = 600.0, currentTime: Double = 0.0, itemId: String = "server-item") =
     PlaybackSession("session-$itemId-$episodeId", "user", itemId, episodeId, if (episodeId == null) "book" else "podcast",

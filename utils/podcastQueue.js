@@ -36,7 +36,7 @@ function queueItem(libraryItem, local, row, useLocal, filter) {
   return {
     libraryItemId: onServer ? row.serverLibraryItemId : local.id,
     episodeId: onServer ? row.serverEpisodeId : row.localEpisode.id,
-    localLibraryItem: paired ? { id: local.id, libraryItemId: local.libraryItemId || null, isLocal: true, coverContentUrl: local.coverContentUrl || null, media: { metadata: { title: local.media?.metadata?.title } } } : null,
+    localLibraryItem: paired ? { id: local.id, libraryItemId: local.libraryItemId || null, ino: local.ino || null, serverConnectionConfigId: local.serverConnectionConfigId || null, isLocal: true, coverContentUrl: local.coverContentUrl || null, media: { metadata: { title: local.media?.metadata?.title } } } : null,
     localEpisode: paired ? { id: row.localEpisode.id } : null,
     // A cast entry plays from the server, but what was heard of the download still counts
     ...(!paired && row.localEpisode ? { localProgressKey: { libraryItemId: local.id, episodeId: row.localEpisode.id } } : {}),

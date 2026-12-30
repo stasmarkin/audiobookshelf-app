@@ -13,6 +13,7 @@ const { findLocalCopy } = await importSource('../utils/localCopy.js')
 const { isCopyOfActiveServer } = await importSource('../utils/progressTarget.js')
 const podcastEpisodes = await importSource('../utils/podcastEpisodes.js')
 const { createDebouncer } = await importSource('../utils/catalogRefresh.js')
+const { pickPodcastEpisode } = await import(`data:text/javascript;base64,${Buffer.from(`${await read('../utils/podcastEpisodes.js')}\n${(await read('../utils/podcastQueue.js')).replace(/^import .*$/m, '')}`).toString('base64')}`)
 const templateOf = (source) => source.match(/<template>([\s\S]*)<\/template>/)[1]
 const flush = async (n = 30) => {
   for (let i = 0; i < n; i++) await Promise.resolve()
@@ -23,7 +24,7 @@ const strings = { LabelRequiresServer: 'Requires the server', LabelNotAvailableO
 async function load(path, deps = {}) {
   const script = (await read(path)).match(/<script>([\s\S]*?)<\/script>/)[1]
   const names = [...script.matchAll(/^import\s+(?:\{([^}]+)\}|(\w+))\s+from/gm)].flatMap((m) => (m[1] ? m[1].split(',').map((n) => n.split(' as ').pop().trim()) : [m[2]]))
-  const known = { requiresServer, findLocalCopy, isCopyOfActiveServer, ...podcastEpisodes }
+  const known = { requiresServer, findLocalCopy, isCopyOfActiveServer, ...podcastEpisodes, pickPodcastEpisode }
   const sandbox = { console: { ...console, log() {}, error() {}, warn() {} }, setTimeout: () => 0, ...Object.fromEntries(names.map((n) => [n, n in known ? known[n] : {}])), ...deps }
   vm.runInNewContext(script.replace(/^import .*$/gm, '').replace('export default', 'globalThis.component ='), sandbox)
   return sandbox.component
@@ -62,6 +63,7 @@ const storeOf = ({ serverState = 'offline', activeServerConfigId = 'a', user = n
     getHasActiveServer: activeServerConfigId != null,
     'user/getUserCanDownload': true,
     'user/getUserMediaProgress': () => null,
+    'user/getUserSetting': () => null,
     'user/getIsAdminOrUp': true,
     'globals/getLocalMediaProgressById': () => null,
     'globals/getDownloadItem': () => null,
@@ -149,7 +151,7 @@ test('a partly downloaded podcast offline', async () => {
     const store = storeOf()
     const libraryItem = { ...podcast(), localLibraryItem: copies[0] || null }
     const emitted = []
-    const view = bind(def, { libraryItem, libraryItemId: 'pod1', detailLevel: 'expanded', $store: store, $eventBus: { $emit: (n, p) => emitted.push([n, p]) }, $strings: strings })
+    const view = bind(def, { libraryItem, libraryItemId: 'pod1', detailLevel: 'expanded', $store: store, $eventBus: { $emit: (n, p) => emitted.push([n, p]) }, $strings: strings, $platform: 'android' })
     return { view, emitted }
   }
   const partly = await itemPage(localItems)
@@ -220,9 +222,12 @@ test('latest episodes come from the replica and survive a failed read', async ()
   assert.equal(joined.view.localEpisodeMap.e1, undefined, "another server's copy")
   joined.store.state.serverState = 'online'
   joined.store.getters.getIsServerOnline = true
-  await joined.view.addEpisodeToPlaylist(episode('e1'))
+  const playlistItem = await joined.view.playlistItemFor(episode('e1'))
   assert.deepEqual(joined.http, [])
-  assert.equal(joined.store.commits.find(([name]) => name === 'globals/setSelectedPlaylistItems')[1][0].libraryItem.id, 'pod1')
+  assert.equal(playlistItem.libraryItem.id, 'pod1')
+  assert.equal(playlistItem.episode.id, 'e1')
+  joined.store.getters.getIsServerOnline = false
+  assert.equal(await joined.view.playlistItemFor(episode('e1')), null, 'nothing to add offline')
 })
 
 test('an open page re-reads after the episodes topic changes', async () => {
@@ -286,9 +291,10 @@ test('episode rows disable server actions offline', async () => {
     const offline = await row(path, { serverState: 'offline' })
     assert.equal(offline.view.notAvailableOffline, true, path)
     await offline.view.playClick()
-    offline.view.addToPlaylist()
     await offline.view.downloadClick()
-    assert.deepEqual(offline.emitted, [], `${path}: no play, no playlist offline`)
+    assert.deepEqual(offline.emitted, [], `${path}: no play offline`)
+    offline.view.showMore()
+    assert.equal(offline.emitted[0][0], 'showMore', `${path}: the queue menu works offline`)
     assert.deepEqual(offline.downloads, [], `${path}: no download offline`)
 
     const downloaded = await row(path, { serverState: 'offline', localEpisode: { id: 'local_e1', serverEpisodeId: 'e1' } })
@@ -297,14 +303,11 @@ test('episode rows disable server actions offline', async () => {
     assert.equal(downloaded.emitted[0][1].episodeId, 'local_e1', path)
 
     const online = await row(path, { serverState: 'online' })
-    online.view.addToPlaylist()
     await online.view.downloadClick()
     await flush()
-    assert.equal(online.emitted[0][0], 'addToPlaylist', path)
     assert.equal(online.downloads.length, 1, path)
 
     const template = templateOf(await read(path))
     assert.match(template, /class="episode-play-control[^"]*"[^>]*:class="[^"]*notAvailableOffline[^"]*"[^>]*:aria-disabled="notAvailableOffline/, `${path}: play`)
-    assert.match(template, /<button v-if="!isLocal"[^>]*:disabled="!isServerOnline"[^>]*@click\.stop="addToPlaylist"/, `${path}: playlist`)
   }
 })

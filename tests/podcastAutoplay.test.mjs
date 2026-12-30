@@ -35,7 +35,7 @@ const settle = async () => {
 // Listed oldest first in these tests (ascending order), so A is followed by B and C
 const episodes = ['A', 'B', 'C', 'D'].map((id, i) => ({ id, title: `Episode ${id}`, publishedAt: 1000 + i }))
 const serverPodcast = () => ({ id: 'p', updatedAt: 1, media: { coverPath: '/c.jpg', metadata: { title: 'Pod', author: 'Host' }, episodes } })
-const localPodcast = (...ids) => ({ id: 'local_p', libraryItemId: 'p', isLocal: true, media: { metadata: { title: 'Pod' }, episodes: ids.map((id) => ({ ...episodes.find((e) => e.id === id), id: `local_${id}`, serverEpisodeId: id })) } })
+const localPodcast = (...ids) => ({ id: 'local_p', libraryItemId: 'p', serverConnectionConfigId: 'server', isLocal: true, media: { metadata: { title: 'Pod' }, episodes: ids.map((id) => ({ ...episodes.find((e) => e.id === id), id: `local_${id}`, serverEpisodeId: id })) } })
 const pageSource = (filter = 'all', extra = {}) => ({ sourceType: 'podcast', sourceId: 'p', libraryItem: serverPodcast(), localLibraryItem: null, isLocal: false, filter, ...extra })
 const playA = (extra = {}) => ({ libraryItemId: 'p', episodeId: 'A', ...extra })
 const manual = (id) => ({ libraryItemId: 'other', episodeId: id, displayTitle: id })
@@ -66,6 +66,8 @@ function ui({ platform = 'android', autoplay, loader = async () => serverPodcast
   const state = storeSandbox.state()
   state.user = { settings: { podcastEpisodesOrderDesc: false, podcastAutoplayNext: autoplay ?? true }, user: { mediaProgress: [] } }
   state.globals = { localMediaProgress: [] }
+  state.activeServerConfigId = 'server'
+  state.serverState = 'online'
   const subscribers = []
   const store = {
     state,
@@ -92,7 +94,7 @@ function ui({ platform = 'android', autoplay, loader = async () => serverPodcast
     $getString: (key) => key,
     $eventBus: { $emit: () => {} },
     $refs: { audioPlayer: { currentPlaybackRate: 1, play: (options) => calls.play.push(plain(options)), setPlaybackSpeed: () => {}, showStopped: () => {} } },
-    $nativeHttp: { get: async () => (calls.loads++, loader()) },
+    $absData: { getLibraryItem: async () => (calls.loads++, { libraryItem: await loader() }) },
     $db: { getLocalLibraryItem: async () => local, getLocalLibraryItemByLId: async () => local }
   }
   Object.assign(ctx, sandbox.component.data())
@@ -247,7 +249,18 @@ test('with the server unreachable the queue holds the downloads; with no local c
   }
   const downloaded = ui({ loader: offline, local: localPodcast('A', 'C') })
   await downloaded.play({ libraryItemId: 'local_p', episodeId: 'local_A', serverLibraryItemId: 'p', serverEpisodeId: 'A' })
-  assert.equal(downloaded.nativeIds(), 'local_A local_C')
+  assert.equal(downloaded.nativeIds(), 'A C')
+
+  // The catalog on the device still lists every episode; the queue would only wait on the ones not downloaded
+  const listed = ui({ local: localPodcast('A', 'C') })
+  listed.state.serverState = 'offline'
+  await listed.play({ libraryItemId: 'local_p', episodeId: 'local_A', serverLibraryItemId: 'p', serverEpisodeId: 'A' })
+  assert.equal(listed.nativeIds(), 'A C')
+
+  // A copy that belongs to another saved server is not this podcast's download
+  const foreign = ui({ local: { ...localPodcast('A', 'C'), serverConnectionConfigId: 'other' } })
+  await foreign.play(playA())
+  assert.ok(foreign.state.playbackQueue.items.every((item) => !item.localLibraryItem))
 
   const streamed = ui({ loader: offline })
   await streamed.play(playA())
@@ -466,7 +479,7 @@ const rowScript = await script('../components/tables/podcast/EpisodeRow.vue')
 const pageScript = await script('../pages/item/_id/index.vue')
 
 function component(source, context, sandbox = {}) {
-  vm.runInNewContext(source, Object.assign(sandbox, { cellularPermissionHelpers: {}, console: { ...console, log: () => {} } }))
+  vm.runInNewContext(source, Object.assign(sandbox, { cellularPermissionHelpers: {}, requiresServer: {}, console: { ...console, log: () => {} } }))
   for (const [name, fn] of Object.entries(sandbox.component.methods)) context[name] = fn.bind(context)
   return context
 }
@@ -510,7 +523,8 @@ async function pressPagePlay({ filter = 'all', platform = 'android', autoplay, h
       libraryItemId: 'p',
       serverLibraryItemId: 'p',
       localLibraryItem: null,
-      episodes
+      episodes,
+      playableEpisodes: episodes
     },
     {
       podcastSortOverrideKey: (item) => item.id,
