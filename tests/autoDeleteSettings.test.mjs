@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 
 // Load the Nuxt ES module without changing this project's CommonJS package type.
 const source = await readFile(new URL('../utils/autoDeleteSettings.js', import.meta.url), 'utf8')
-const { normalizeDelayDays, normalizeLimitGb, downloadsFreeBytes, autoDeleteNeedsConfirmation } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+const { normalizeDelayDays, normalizeLimitGb, downloadsFreeBytes, autoDeleteNeedsConfirmation, showsSkippedForLimit } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 
 test('a missing or unknown delay reads as one day, and zero stays right away', () => {
   assert.equal(normalizeDelayDays(null), 1)
@@ -49,4 +49,29 @@ test('the settings toggle never persists Off to On before the confirmation', asy
   assert.ok(fn.indexOf('Dialog.confirm') < fn.indexOf('settings.autoDeleteFinishedBooks = true'))
   assert.ok(fn.indexOf('if (!value) return') < fn.indexOf('saveSettings()', fn.indexOf('Dialog.confirm')))
   assert.ok(fn.includes('confirmingAutoDelete'))
+})
+
+test('the skipped-for-the-limit line is hidden once the limit is above the one it was counted under', () => {
+  const settings = (downloadsLimitGb, autoDownloadEnabled = true) => ({ downloadsLimitGb, autoDownloadEnabled })
+  const storage = { skippedForLimit: 3, skippedAtLimitGb: 10 }
+  assert.equal(showsSkippedForLimit(storage, settings(10)), true)
+  assert.equal(showsSkippedForLimit(storage, settings(5)), true)
+  assert.equal(showsSkippedForLimit(storage, settings(20)), false)
+  assert.equal(showsSkippedForLimit(storage, settings(0)), false)
+  assert.equal(showsSkippedForLimit(storage, settings(10, false)), false)
+  assert.equal(showsSkippedForLimit({ skippedForLimit: 0, skippedAtLimitGb: null }, settings(10)), false)
+  assert.equal(showsSkippedForLimit(null, settings(10)), false)
+  // a count saved by the previous version has no limit recorded
+  assert.equal(showsSkippedForLimit({ skippedForLimit: 3 }, settings(20)), true)
+  assert.equal(showsSkippedForLimit({ skippedForLimit: 3, skippedAtLimitGb: null }, settings(20)), true)
+})
+
+test('the skipped-for-the-limit line says episodes do not fit, in the warning color', async () => {
+  const strings = JSON.parse(await readFile(new URL('../strings/en-us.json', import.meta.url), 'utf8'))
+  assert.ok(strings.LabelDownloadsSkippedForLimit.includes('{0}'))
+  assert.match(strings.LabelDownloadsSkippedForLimit, /don't fit/)
+  const page = await readFile(new URL('../pages/settings.vue', import.meta.url), 'utf8')
+  const line = page.split('\n').find((l) => l.includes('LabelDownloadsSkippedForLimit'))
+  assert.ok(line.includes('text-warning'))
+  assert.ok(!line.includes('text-fg-muted'))
 })

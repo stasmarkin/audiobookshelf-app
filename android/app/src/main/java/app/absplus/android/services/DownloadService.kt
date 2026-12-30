@@ -122,6 +122,7 @@ class DownloadService : Service() {
     const val CHANNEL_ID = "downloads"
     private const val NOTIFICATION_ID = 11
     private const val PAUSED_NOTIFICATION_ID = 13
+    private const val LIMIT_NOTIFICATION_ID = 14
     private const val TAG = "DownloadService"
     private const val ACTION_CANCEL = "app.absplus.android.download.CANCEL"
     fun intent(context: Context) = Intent(context, DownloadService::class.java)
@@ -137,21 +138,35 @@ class DownloadService : Service() {
     }
 
     fun showPausedBySystem(context: Context) {
-      val strings = DownloadServiceHost.notificationStrings(context)
+      showMessage(context, PAUSED_NOTIFICATION_ID, DownloadServiceHost.notificationStrings(context).pausedBySystem)
+    }
+
+    fun showLimitReached(context: Context, limitGb: Int) {
+      // The auto download worker can get here before the download service ever ran
+      ensureChannel(context)
+      showMessage(context, LIMIT_NOTIFICATION_ID,
+              DownloadServiceHost.notificationStrings(context).limitReached.replace("{0}", limitGb.toString()))
+    }
+
+    fun hideLimitReached(context: Context) {
+      (context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(LIMIT_NOTIFICATION_ID)
+    }
+
+    private fun showMessage(context: Context, id: Int, text: String) {
       val open = PendingIntent.getActivity(
               context, 0,
               Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
               PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
       val notification = NotificationCompat.Builder(context, CHANNEL_ID)
               .setSmallIcon(R.drawable.icon)
-              .setContentTitle(strings.downloads)
-              .setContentText(strings.pausedBySystem)
-              .setStyle(NotificationCompat.BigTextStyle().bigText(strings.pausedBySystem))
+              .setContentTitle(DownloadServiceHost.notificationStrings(context).downloads)
+              .setContentText(text)
+              .setStyle(NotificationCompat.BigTextStyle().bigText(text))
               .setContentIntent(open)
               .setAutoCancel(true)
               .build()
-      // Without the notification permission Android drops it; the paused downloads stay queued either way
-      (context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(PAUSED_NOTIFICATION_ID, notification)
+      // Without the notification permission Android drops it; the app shows the same state either way
+      (context.getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(id, notification)
     }
 
     fun hidePausedBySystem(context: Context) {

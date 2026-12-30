@@ -57,7 +57,8 @@ function syncDownloadNotificationStrings() {
     cancel: Vue.prototype.$strings.ButtonCancel,
     moveToSd: Vue.prototype.$strings.MessageDownloadStorageMovingToSd,
     moveToInternal: Vue.prototype.$strings.MessageDownloadStorageMovingToInternal,
-    pausedBySystem: Vue.prototype.$strings.MessageDownloadsPausedBySystem
+    pausedBySystem: Vue.prototype.$strings.MessageDownloadsPausedBySystem,
+    limitReached: Vue.prototype.$strings.MessageDownloadsLimitReached
   }).catch((error) => console.warn('Failed to update download notification strings', error))
   AbsFileSystem.setFolderPickerStrings({
     writeAccessRequired: Vue.prototype.$strings.MessageStorageWriteAccessRequired,

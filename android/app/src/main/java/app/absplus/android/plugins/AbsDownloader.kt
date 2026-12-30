@@ -13,6 +13,8 @@ import app.absplus.android.managers.AutoDownloadStore
 import app.absplus.android.managers.DownloadItemManager
 import app.absplus.android.managers.DownloadIdentifiers
 import app.absplus.android.managers.LibraryItemDownloadStarter
+import app.absplus.android.managers.OlderDownloads
+import app.absplus.android.managers.PendingCleanup
 import app.absplus.android.services.DownloadServiceHost
 import app.absplus.android.managers.AutoDownloadScheduler
 import com.fasterxml.jackson.core.json.JsonReadFeature
@@ -92,7 +94,8 @@ class AbsDownloader : Plugin() {
             call.getString("cancel") ?: "Cancel",
             call.getString("moveToSd") ?: DownloadServiceHost.DEFAULT_MOVE_TO_SD,
             call.getString("moveToInternal") ?: DownloadServiceHost.DEFAULT_MOVE_TO_INTERNAL,
-            call.getString("pausedBySystem") ?: DownloadServiceHost.DEFAULT_PAUSED_BY_SYSTEM)
+            call.getString("pausedBySystem") ?: DownloadServiceHost.DEFAULT_PAUSED_BY_SYSTEM,
+            call.getString("limitReached") ?: DownloadServiceHost.DEFAULT_LIMIT_REACHED)
     call.resolve()
   }
 
@@ -255,10 +258,16 @@ class AbsDownloader : Plugin() {
   fun getDownloadsStorage(call: PluginCall) {
     GlobalScope.launch(Dispatchers.IO) {
       try {
+        val skipped = AutoDeleteManager.limitState(mainActivity)
+        val older = OlderDownloads.count(mainActivity)
         call.resolve(
           JSObject()
             .put("usedBytes", AutoDeleteManager.usedBytes(mainActivity))
-            .put("skippedForLimit", AutoDeleteManager.getSkippedForLimit(mainActivity))
+            .put("skippedForLimit", skipped.count)
+            // Absent for a count saved before the limit was recorded with it
+            .put("skippedAtLimitGb", skipped.limitBytes?.let { (it / (1024L * 1024 * 1024)).toInt() })
+            .put("olderEpisodes", older.episodes)
+            .put("olderBytes", older.bytes)
         )
       } catch (e: Exception) {
         AbsLogger.error(tag, "getDownloadsStorage failed (${e.javaClass.simpleName}: ${e.message})")
@@ -266,6 +275,35 @@ class AbsDownloader : Plugin() {
       }
     }
   }
+
+  @OptIn(DelicateCoroutinesApi::class)
+  @PluginMethod
+  fun previewOlderDownloads(call: PluginCall) {
+    GlobalScope.launch(Dispatchers.IO) {
+      try {
+        call.resolve(jsObject(PendingCleanup.previewResponse(OlderDownloads.preview(mainActivity))))
+      } catch (e: Exception) {
+        AbsLogger.error(tag, "previewOlderDownloads failed (${e.javaClass.simpleName}: ${e.message})")
+        call.reject(e.message ?: "previewOlderDownloads failed")
+      }
+    }
+  }
+
+  @OptIn(DelicateCoroutinesApi::class)
+  @PluginMethod
+  fun cleanUpOlderDownloads(call: PluginCall) {
+    val preview = PendingCleanup.take(call.getString("token"))
+    GlobalScope.launch(Dispatchers.IO) {
+      try {
+        call.resolve(jsObject(PendingCleanup.response(preview?.let { OlderDownloads.run(mainActivity, it) })))
+      } catch (e: Exception) {
+        AbsLogger.error(tag, "cleanUpOlderDownloads failed (${e.javaClass.simpleName}: ${e.message})")
+        call.reject(e.message ?: "cleanUpOlderDownloads failed")
+      }
+    }
+  }
+
+  private fun jsObject(values: Map<String, Any?>) = JSObject().apply { values.forEach { (key, value) -> put(key, value) } }
 
   @OptIn(DelicateCoroutinesApi::class)
   @PluginMethod

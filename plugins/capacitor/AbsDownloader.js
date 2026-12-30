@@ -22,7 +22,15 @@ class AbsDownloaderWeb extends WebPlugin {
   }
 
   async getDownloadsStorage() {
-    return { usedBytes: 0, skippedForLimit: 0 }
+    return { usedBytes: 0, skippedForLimit: 0, skippedAtLimitGb: null, olderEpisodes: 0, olderBytes: 0 }
+  }
+
+  async previewOlderDownloads() {
+    return { token: '', episodes: 0, removeCount: 0, removeBytes: 0, missingOnServer: 0, inPlayback: 0, failedPodcasts: 0 }
+  }
+
+  async cleanUpOlderDownloads(_options) {
+    return { removed: 0, removedBytes: 0, failedPodcasts: 0, adopted: 0, notRemoved: 0 }
   }
 
   async getPodcastAutoDownload() {

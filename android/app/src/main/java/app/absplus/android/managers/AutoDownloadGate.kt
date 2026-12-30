@@ -72,6 +72,9 @@ object AutoDownloadRetention {
   /**
    * @param serverProgress server progress keyed by episode id (the check's current user)
    * @param queuedEpisodeIds episodes of this podcast that are in the download queue
+   * @param onlyIds when set, nothing outside it is removed
+   * @param deleted filled as files go, so it is right also when a later step throws
+   * @param keeps asked once more right before a file goes; true leaves it
    * @return episode ids that were deleted
    */
   fun apply(
@@ -82,12 +85,14 @@ object AutoDownloadRetention {
           windowIds: Set<String>,
           serverEpisodeIds: Set<String>,
           serverProgress: Map<String, MediaProgress>,
-          queuedEpisodeIds: Set<String>
+          queuedEpisodeIds: Set<String>,
+          onlyIds: Set<String>? = null,
+          deleted: MutableList<String> = mutableListOf(),
+          keeps: (localItemId: String, localEpisodeId: String, serverEpisodeId: String) -> Boolean = { _, _, _ -> false }
   ): List<String> {
     // Decided with the entry passed in; every removal is checked again at that moment (see deleteIfStillRemovable)
     if (!AutoDownloadPolicy.cleansUp(entry)) return emptyList()
     val probe = volumes(context)
-    val deleted = mutableListOf<String>()
     DeviceManager.dbManager.getLocalLibraryItems()
             .filter {
               it.libraryItemId == libraryItemId && it.serverConnectionConfigId == serverConfigId &&
@@ -107,16 +112,9 @@ object AutoDownloadRetention {
               val downloadsRoot = AppStorage.downloadsRoot(snapshot.folderId, probe)?.canonicalFile ?: return@forEach
               val podcast = snapshot.media as? Podcast ?: return@forEach
               val episodes = podcast.episodes ?: return@forEach
-              val view = episodes.mapNotNull { ep ->
-                val serverEpisodeId = ep.serverEpisodeId ?: return@mapNotNull null
-                val remote = serverProgress[serverEpisodeId]
-                val inProgress = startedLocally(snapshot.id, ep.id) || (remote != null && remote.currentTime > 0 && !remote.isFinished)
-                val lastPlayed = isLastPlayed(snapshot.id, ep.id, libraryItemId, serverEpisodeId)
-                val length = fileOf(snapshot, ep)?.let { if (it.isFile) it.length() else 0L }
-                AutoDownloadPolicy.LocalEpisode(serverEpisodeId, inProgress, lastPlayed, serverEpisodeId in queuedEpisodeIds,
-                        emptyFile = AutoDownloadPolicy.localCopyOf(length ?: 0L) != AutoDownloadPolicy.LocalCopy.VALID)
-              }
-              val remove = AutoDownloadPolicy.retentionDeletions(entry, windowIds, serverEpisodeIds, view).toSet()
+              val view = view(snapshot, episodes, libraryItemId, serverProgress, queuedEpisodeIds)
+              val remove = AutoDownloadPolicy.retentionDeletions(entry, windowIds, serverEpisodeIds, view)
+                      .filter { onlyIds == null || it in onlyIds }.toSet()
               if (remove.isEmpty()) return@forEach
               // Deletion and record change happen under the item's lock on a fresh read, so a move, download or
               // manual deletion that saved the item meanwhile is never overwritten by this snapshot
@@ -145,6 +143,7 @@ object AutoDownloadRetention {
                     when {
                       startedLocally(local.id, ep.id) || isLastPlayed(local.id, ep.id, libraryItemId, serverEpisodeId) -> false
                       !AppStorage.isVerified(local.folderId, probe) -> false
+                      keeps(local.id, ep.id, serverEpisodeId) -> false
                       else -> when (AndroidStorageIo.kind(path)) {
                         NodeKind.MISSING -> true
                         NodeKind.FILE -> AndroidStorageIo.delete(path).also {
@@ -169,6 +168,25 @@ object AutoDownloadRetention {
     if (deleted.isNotEmpty()) AbsLogger.info(TAG, "Removed ${deleted.size} auto downloaded episode(s) of $libraryItemId outside the latest window")
     return deleted
   }
+
+  /** The episodes of one local copy as retention sees them. */
+  internal fun view(
+          local: LocalLibraryItem,
+          episodes: List<PodcastEpisode>,
+          libraryItemId: String,
+          serverProgress: Map<String, MediaProgress>,
+          queuedEpisodeIds: Set<String>
+  ): List<AutoDownloadPolicy.LocalEpisode> = episodes.mapNotNull { ep ->
+    val serverEpisodeId = ep.serverEpisodeId ?: return@mapNotNull null
+    val remote = serverProgress[serverEpisodeId]
+    val inProgress = startedLocally(local.id, ep.id) || (remote != null && remote.currentTime > 0 && !remote.isFinished)
+    val lastPlayed = isLastPlayed(local.id, ep.id, libraryItemId, serverEpisodeId)
+    AutoDownloadPolicy.LocalEpisode(serverEpisodeId, inProgress, lastPlayed, serverEpisodeId in queuedEpisodeIds,
+            emptyFile = AutoDownloadPolicy.localCopyOf(fileLength(local, ep)) != AutoDownloadPolicy.LocalCopy.VALID)
+  }
+
+  internal fun fileLength(local: LocalLibraryItem, ep: PodcastEpisode): Long =
+          fileOf(local, ep)?.let { if (it.isFile) it.length() else 0L } ?: 0L
 
   private fun fileOf(local: LocalLibraryItem, ep: PodcastEpisode): File? {
     val localFileId = ep.audioTrack?.localFileId ?: return null

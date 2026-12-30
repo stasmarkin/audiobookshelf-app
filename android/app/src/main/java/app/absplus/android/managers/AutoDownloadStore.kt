@@ -99,6 +99,22 @@ object AutoDownloadStore {
     return true
   }
 
+  /**
+   * Makes downloads of unknown origin automatic ones, after the user confirmed it. Manual claims stay, and nothing is
+   * recorded under "Keep all downloads". Returns what was taken over.
+   */
+  @Synchronized
+  fun adopt(serverConfigId: String, libraryItemId: String, episodeIds: Set<String>): Set<String> {
+    val entry = get(serverConfigId, libraryItemId)
+    if (!AutoDownloadPolicy.cleansUp(entry)) return emptySet()
+    val adopted = episodeIds.filter { it !in entry.manualEpisodeIds && it !in entry.autoDownloadedEpisodeIds }.toSet()
+    if (adopted.isNotEmpty()) {
+      entry.autoDownloadedEpisodeIds.addAll(adopted)
+      write(serverConfigId, libraryItemId, entry)
+    }
+    return adopted
+  }
+
   /** The user requested this episode: it is the user's download from now on and auto retention never removes it. */
   @Synchronized
   fun claimManual(serverConfigId: String, libraryItemId: String, episodeId: String) {
