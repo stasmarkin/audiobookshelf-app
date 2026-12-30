@@ -5,6 +5,7 @@ import android.util.Log
 import app.absplus.android.data.PlaybackSession
 import app.absplus.android.data.PlayerState
 import app.absplus.android.device.DeviceManager
+import app.absplus.android.plugins.AbsLogger
 import com.google.android.exoplayer2.PlaybackException
 import com.google.android.exoplayer2.Player
 
@@ -25,9 +26,8 @@ class PlayerListener(var playerNotificationService:PlayerNotificationService) : 
   }
 
   override fun onPlayerError(error: PlaybackException) {
-    val errorMessage = error.message ?: "Unknown Error"
-    val cause = error.cause
-    DLog.e(tag, "onPlayerError $errorMessage | code=${error.errorCode} ${error.errorCodeName} | http=${httpStatusOf(error)} | cause=${cause?.javaClass?.name}: ${cause?.message}")
+    val player = playerNotificationService.currentPlayer
+    AbsLogger.error(tag, describePlayerError(error, playerNotificationService.currentPlaybackSession, player.currentMediaItemIndex, player.currentPosition))
     // A lost server waits for it; otherwise direct play falls back to transcode
     playerNotificationService.handlePlayerPlaybackError(error)
   }
