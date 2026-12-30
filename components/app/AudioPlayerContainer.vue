@@ -14,8 +14,27 @@
 import { AbsAudioPlayer, AbsLogger } from '@/plugins/capacitor'
 import { Dialog } from '@capacitor/dialog'
 import CellularPermissionHelpers from '@/mixins/cellularPermissionHelpers'
-import { insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, nativeQueueMatches, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemKeyOf, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, withTimeout } from '@/utils/playbackQueue'
+import { podcastQueueItems } from '@/utils/podcastQueue'
+import { insertQueueItem, isPlayingOrUpcoming, nativeQueueItems, nativeQueueMatches, queueDisplayFromNative, queueEntryKeys, queueFromNativeForSession, queueItemDisplay, queueItemKeyOf, queueItemPayload, resolvePlaybackQueue, resolveQueueSourceAppendItems, sessionToQueueItem, takeAutoItem, pruneAutoItems, withTimeout } from '@/utils/playbackQueue'
 import { refocusDisplayTime, refocusServerAction, readRefocusHandled, writeRefocusHandled } from '@/utils/livePosition'
+
+// The entry a play request starts: its server identity, paired with the device copy when that is what plays
+function requestQueueItem({ libraryItemId, episodeId, serverLibraryItemId, serverEpisodeId }) {
+  const isLocal = libraryItemId.startsWith('local')
+  const onServer = isLocal && serverLibraryItemId && serverEpisodeId
+  return {
+    libraryItemId: onServer ? serverLibraryItemId : libraryItemId,
+    episodeId: onServer ? serverEpisodeId : episodeId,
+    localLibraryItem: isLocal ? { id: libraryItemId, isLocal: true } : null,
+    localEpisode: isLocal ? { id: episodeId } : null
+  }
+}
+
+function isSameQueueEntry(a, b) {
+  if (!a) return false
+  const keys = new Set(queueEntryKeys(b))
+  return queueEntryKeys(a).some((key) => keys.has(key))
+}
 
 export default {
   data() {
@@ -43,6 +62,7 @@ export default {
       onSleepTimerSetListener: null,
       onMediaPlayerChangedListener: null,
       onAwaitingServerListener: null,
+      onQueueAdvanceStoppedListener: null,
       sleepInterval: null,
       currentEndOfChapterTime: 0,
       serverLibraryItemId: null,
@@ -110,6 +130,12 @@ export default {
       // Known late on a cold start (or switched): a downloaded copy playing may now be, or no longer be, the active
       // server's. A stream keeps the ids it started with
       if (this.currentPlaybackSession?.localLibraryItem) this.setSessionServerIds()
+    },
+    '$store.state.user.mediaProgress'() {
+      this.pruneAutoQueue()
+    },
+    '$store.state.globals.localMediaProgress'() {
+      this.pruneAutoQueue()
     }
   },
   methods: {
@@ -239,6 +265,11 @@ export default {
         this.$refs.audioPlayer.setPlaybackSpeed(this.playbackSpeed)
       }
 
+      if (settings.podcastAutoplayNext === false) {
+        this.dropPendingPodcastQueue()
+        this.pruneAutoQueue(true)
+      }
+
       // Settings have been loaded (at least once, so it's safe to kickoff onReady)
       if (!this.settingsLoaded) {
         this.settingsLoaded = true
@@ -357,7 +388,7 @@ export default {
     // Single choke point for reorder/remove/append/insert. `build(queue)` gets the queue as it is right now and returns
     // the new item list, or null for no change. Native is never written with a stale index: if it advanced meanwhile the
     // display is resynced and the edit is refused, or retried once when `retryOnAdvance` (inserts have no stale intent).
-    mutateQueue(build, { adoptSession = false, retryOnAdvance = false } = {}) {
+    mutateQueue(build, { adoptSession = false, retryOnAdvance = false, silent = false } = {}) {
       return this.runQueueMutation(async () => {
         if (this.$platform !== 'android') return false
         try {
@@ -375,18 +406,21 @@ export default {
             if (!synthesized && (native.currentIndex !== queue.currentIndex || native.items.length <= queue.currentIndex)) {
               await this.onPlaybackEnded()
               if (retryOnAdvance && attempt === 0) continue
-              this.$toast.error('Queue changed, try again')
+              if (!silent) this.$toast.error('Queue changed, try again')
               return false
             }
             const newItems = build(queue)
             if (!newItems) return false
+            const stored = this.$store.state.playbackQueue
             await withTimeout(AbsAudioPlayer.setPlaylistQueue({ items: nativeQueueItems(newItems, this.nativeQueueServerConfigId()), currentIndex: queue.currentIndex }), this.queueBridgeTimeoutMs)
+            // A play request or Close may have cleared or replaced the queue while native was writing
+            if (stored && this.$store.state.playbackQueue?.items !== stored.items) return false
             this.$store.commit('setPlaybackQueue', { ...queue, items: newItems })
             return true
           }
         } catch (error) {
           console.error('[AudioPlayerContainer] Failed to mutate playback queue', error)
-          this.$toast.error('Failed to update queue')
+          if (!silent) this.$toast.error('Failed to update queue')
           return false
         }
       })
@@ -410,11 +444,13 @@ export default {
       let duplicate = false
       const done = await this.mutateQueue(
         (queue) => {
-          if (isPlayingOrUpcoming(queue.items, queue.currentIndex, item, this.currentPlaybackSession)) {
+          // An episode waiting only because of autoplay moves to where the user wants it
+          const items = takeAutoItem(queue.items, queue.currentIndex, item)
+          if (isPlayingOrUpcoming(items, queue.currentIndex, item, this.currentPlaybackSession)) {
             duplicate = true
             return null
           }
-          return insertQueueItem(queue.items, queue.currentIndex, item, position)
+          return insertQueueItem(items, queue.currentIndex, item, position)
         },
         { adoptSession: true, retryOnAdvance: true }
       )
@@ -453,7 +489,7 @@ export default {
         return
       }
       const queue = this.$store.state.playbackQueue
-      const existingItems = queue ? queue.items : [sessionToQueueItem(this.currentPlaybackSession)]
+      const existingItems = queue ? queue.items.filter((item, index) => index <= queue.currentIndex || !item.auto) : [sessionToQueueItem(this.currentPlaybackSession)]
       try {
         const appendItems = await resolveQueueSourceAppendItems(this, source, existingItems)
         if (!appendItems.length) {
@@ -463,9 +499,10 @@ export default {
         // Dedupe again against the queue as it is when this edit runs: other edits may have come in meanwhile
         await this.mutateQueue(
           (current) => {
-            const have = new Set(current.items.flatMap(queueEntryKeys))
+            const have = new Set(current.items.filter((item, index) => index <= current.currentIndex || !item.auto).flatMap(queueEntryKeys))
             const fresh = appendItems.filter((item) => !queueEntryKeys(item).some((key) => have.has(key)))
-            return fresh.length ? [...current.items, ...fresh] : null
+            if (!fresh.length) return null
+            return insertQueueItem(takeAutoItem(current.items, current.currentIndex, fresh), current.currentIndex, fresh, 'end')
           },
           { adoptSession: true, retryOnAdvance: true }
         )
@@ -477,12 +514,19 @@ export default {
     async playLibraryItem(payload) {
       if (this.preparingPlayback) return
       this.preparingPlayback = true
+      this.dropPendingPodcastQueue()
       try {
-        // Explicit source context is required, even if the item also occurs in an old queue.
-        this.$store.commit('clearPlaybackQueue')
-        if (this.$platform === 'android') await AbsAudioPlayer.clearPlaylistQueue()
-        const resolved = await resolvePlaybackQueue(this, payload)
-        await this.startLibraryItem(resolved.payload, resolved.queue)
+        // A podcast source only describes the list to continue with; other sources resolve to ready queue items
+        const source = payload.queueSource
+        if (source?.sourceType === 'podcast') payload = { ...payload, queueSource: null }
+        if (this.$platform === 'android' && payload.episodeId && (!source || source.sourceType === 'podcast')) {
+          await this.playPodcastEpisode(payload, source)
+        } else {
+          // Explicit source context is required, even if the item also occurs in an old queue.
+          await this.clearQueues()
+          const resolved = await resolvePlaybackQueue(this, payload)
+          await this.startLibraryItem(resolved.payload, resolved.queue)
+        }
       } catch (error) {
         this.$store.commit('clearPlaybackQueue')
         if (this.$platform === 'android') await AbsAudioPlayer.clearPlaylistQueue().catch((clearError) => console.error('Failed to clear playback queue', clearError))
@@ -492,7 +536,128 @@ export default {
         this.preparingPlayback = false
       }
     },
-    async startLibraryItem(payload, queue) {
+    async clearQueues() {
+      this.$store.commit('clearPlaybackQueue')
+      if (this.$platform === 'android') await AbsAudioPlayer.clearPlaylistQueue()
+    },
+    async playPodcastEpisode(payload, source) {
+      let autoplay = !payload.singleEpisode && this.isPodcastAutoplayOn()
+      let request = payload
+      if (autoplay && this.$store.state.isCasting && payload.libraryItemId.startsWith('local')) {
+        // Only server items can be cast; without both server ids the request stays as it is and plays alone
+        const { serverLibraryItemId, serverEpisodeId } = payload
+        if (serverLibraryItemId && serverEpisodeId) request = { ...payload, libraryItemId: serverLibraryItemId, episodeId: serverEpisodeId }
+        else autoplay = false
+      }
+      const item = requestQueueItem(request)
+      const queue = this.$store.state.playbackQueue
+      // Play on the episode already loaded keeps what the user queued after it
+      const isCurrent = ['podcast', 'adhoc'].includes(queue?.sourceType) && this.$store.getters.getIsMediaStreaming(request.libraryItemId, request.episodeId) && isSameQueueEntry(queue.items[queue.currentIndex], item)
+      if (!isCurrent) await this.clearQueues()
+
+      const token = this.podcastQueueToken
+      const start = !isCurrent && autoplay ? { sourceType: 'podcast', sourceId: source?.sourceId || item.libraryItemId, items: [item], currentIndex: 0 } : null
+      await this.startLibraryItem(request, start, () => {
+        // Not awaited: playback never waits for the episode list
+        if (autoplay) this.startPodcastQueue(request, source, token)
+        else if (isCurrent) this.pruneAutoQueue(true)
+      })
+    },
+    isPodcastAutoplayOn() {
+      return this.$store.getters['user/getUserSetting']('podcastAutoplayNext') !== false
+    },
+    // Every new play request, queue clear and switching autoplay off makes a list still being loaded stale
+    dropPendingPodcastQueue() {
+      this.podcastQueueToken = (this.podcastQueueToken || 0) + 1
+    },
+    watchQueueClear() {
+      return this.$store.subscribe(({ type }) => {
+        if (type === 'clearPlaybackQueue') this.dropPendingPodcastQueue()
+      })
+    },
+    // The podcast with its episodes, for screens that do not have them; offline only the downloads are known
+    async loadPodcastForQueue({ libraryItemId, localLibraryItemId }) {
+      const serverId = libraryItemId && !libraryItemId.startsWith('local') ? libraryItemId : null
+      const read = (args) =>
+        this.$absData
+          .getLibraryItem({ id: serverId, ...args })
+          .then((answer) => answer?.libraryItem || null)
+          .catch(() => null)
+      let server = serverId ? await read({}) : null
+      if (serverId && !server?.media?.episodes && this.$store.getters.getIsServerOnline) server = await read({ refresh: true, force: true })
+      let local = null
+      try {
+        if (localLibraryItemId) local = await this.$db.getLocalLibraryItem(localLibraryItemId)
+        else if (serverId) {
+          const copy = await this.$db.getLocalLibraryItemByLId(serverId)
+          local = copy && copy.serverConnectionConfigId === this.$store.state.activeServerConfigId ? copy : null
+        }
+      } catch (error) {
+        console.error('[AudioPlayerContainer] Failed to read the downloaded podcast', error)
+      }
+      if (server?.media?.episodes) return { libraryItem: server, localLibraryItem: local || null, isLocal: false }
+      return local ? { libraryItem: local, localLibraryItem: local, isLocal: true } : null
+    },
+    // Rebuilds what plays after the requested episode; entries the user queued stay ahead of it
+    async startPodcastQueue(payload, source, token) {
+      const log = (message) => this.$diag.debug('AudioPlayerContainer', `Podcast queue (${source?.libraryItem ? 'page' : 'loaded'}): ${message}`)
+      try {
+        const isLocal = payload.libraryItemId.startsWith('local')
+        const data = source?.libraryItem ? source : await this.loadPodcastForQueue({ libraryItemId: isLocal ? payload.serverLibraryItemId : payload.libraryItemId, localLibraryItemId: isLocal ? payload.libraryItemId : null })
+        if (token !== this.podcastQueueToken) return log('dropped, superseded')
+        const [selected, ...tail] = data
+          ? podcastQueueItems({
+              ...data,
+              settings: this.$store.state.user.settings,
+              getServerProgress: (libraryItemId, episodeId) => this.$store.getters['user/getUserMediaProgress'](libraryItemId, episodeId),
+              getLocalProgress: (libraryItemId, episodeId) => this.$store.getters['globals/getLocalMediaProgressById'](libraryItemId, episodeId),
+              selectedEpisodeId: payload.serverEpisodeId || payload.episodeId,
+              useLocal: !this.$store.state.isCasting
+            })
+          : []
+        const item = requestQueueItem(payload)
+        const added = await this.appendAutoItems(token, (queue) => {
+          const index = queue.currentIndex
+          const current = queue.items[index]
+          if (!this.isPodcastAutoplayOn() || !isSameQueueEntry(current, item)) return null
+          // The episode's place in the list is unknown: what an earlier list queued no longer applies
+          if (!selected) return pruneAutoItems(queue.items, index, { dropAll: true })
+          const manual = queue.items.slice(index + 1).filter((entry) => !entry.auto)
+          const waiting = new Set([current, ...manual].flatMap(queueEntryKeys))
+          // Away from the server only the downloads can follow: the queue would wait on anything else
+          const serverAway = ['offline', 'unauthorized'].includes(this.$store.state.serverState)
+          const auto = tail.filter((entry) => (!serverAway || entry.localLibraryItem) && !queueEntryKeys(entry).some((key) => waiting.has(key)) && (entry.keepFinished || !this.isQueueItemFinished(entry)))
+          // The entry playback started with has only ids; the list supplies its title and cover
+          const described = { ...current, displayTitle: current.displayTitle || selected.displayTitle, displayAuthor: current.displayAuthor || selected.displayAuthor, libraryItem: current.libraryItem || selected.libraryItem, localLibraryItem: current.localLibraryItem && (selected.localLibraryItem || current.localLibraryItem) }
+          return [...queue.items.slice(0, index), described, ...manual, ...auto]
+        })
+        log(!data ? 'podcast unavailable' : added ? `${tail.length} episodes follow` : 'nothing written')
+        // Progress may have changed while the list was being written
+        if (added) await this.pruneAutoQueue()
+      } catch (error) {
+        console.error('[AudioPlayerContainer] Failed to build the podcast queue', error)
+        log(`failed: ${error.message}`)
+      }
+    },
+    appendAutoItems(token, build) {
+      return this.mutateQueue((queue) => (token === this.podcastQueueToken ? build(queue) : null), { retryOnAdvance: true, silent: true })
+    },
+    isQueueItemFinished(item) {
+      const key = item.localProgressKey || (item.localLibraryItem && item.localEpisode && { libraryItemId: item.localLibraryItem.id, episodeId: item.localEpisode.id })
+      const local = key && this.$store.getters['globals/getLocalMediaProgressById'](key.libraryItemId, key.episodeId)
+      const server = item.episodeId && this.$store.getters['user/getUserMediaProgress'](item.libraryItemId, item.episodeId)
+      return !!(local?.isFinished || server?.isFinished)
+    },
+    // Drops waiting automatic entries that were heard meanwhile, or all of them
+    pruneAutoQueue(dropAll = false) {
+      const queue = this.$store.state.playbackQueue
+      if (!queue || this.$platform !== 'android') return
+      const build = (current) => pruneAutoItems(current.items, current.currentIndex, { isFinished: (item) => this.isQueueItemFinished(item), dropAll })
+      // Progress changes every few seconds: the bridge is only used when there is something to drop
+      if (!dropAll && !build(queue)) return
+      return this.mutateQueue(build, { retryOnAdvance: true, silent: true })
+    },
+    async startLibraryItem(payload, queue, onStart) {
       await AbsLogger.info({ tag: 'AudioPlayerContainer', message: `playLibraryItem: Received play request for library item ${payload.libraryItemId} ${payload.episodeId ? `episode ${payload.episodeId}` : ''}` })
       const libraryItemId = payload.libraryItemId
       const episodeId = payload.episodeId
@@ -529,6 +694,7 @@ export default {
         await AbsAudioPlayer.setPlaylistQueue({ items: nativeQueueItems(queue.items, this.nativeQueueServerConfigId()), currentIndex: queue.currentIndex })
         this.$store.commit('setPlaybackQueue', queue)
       }
+      onStart?.()
 
       // if already playing this item then jump to start time
       if (this.$store.getters['getIsMediaStreaming'](libraryItemId, episodeId)) {
@@ -545,7 +711,8 @@ export default {
             this.$refs.audioPlayer.play()
           }
         } else if (this.$refs.audioPlayer) {
-          this.$refs.audioPlayer.play()
+          // Choosing an ended episode replays it, rather than continuing the queue
+          this.$refs.audioPlayer.play({ restartIfEnded: !!episodeId })
         }
         this.$store.commit('setPlayerDoneStartingPlayback')
         return
@@ -625,6 +792,13 @@ export default {
     onAwaitingServer(data) {
       this.$store.commit('setPlayerAwaitingServer', !!data?.awaiting)
       this.$store.commit('setPlayerAwaitingDisplay', data?.display || null)
+    },
+    // Native stayed on the ended item: the queue index went back, or the queue was dropped
+    async onQueueAdvanceStopped({ reason }) {
+      if (reason === 'cellular') this.$toast.error(this.$strings.ToastStreamingNotAllowedOnCellular)
+      // A seek in the ended item only moved the queue back: the player may well be playing
+      if (reason !== 'seek') this.$refs.audioPlayer?.showStopped()
+      await this.onPlaybackEnded()
     },
     onMediaPlayerChanged(data) {
       this.$store.commit('setMediaPlayer', data.value)
@@ -797,6 +971,7 @@ export default {
   },
   async mounted() {
     // Registered before any await: the child audio player emits this from its own init right after mount
+    this.unwatchQueueClear = this.watchQueueClear()
     this.$eventBus.$on('native-playback-reattached', this.nativePlaybackReattached)
     this.$eventBus.$on('native-playback-session', this.nativePlaybackSessionPrepared)
     this.onLocalMediaProgressUpdateListener = await AbsAudioPlayer.addListener('onLocalMediaProgressUpdate', this.onLocalMediaProgressUpdate)
@@ -804,6 +979,7 @@ export default {
     this.onSleepTimerSetListener = await AbsAudioPlayer.addListener('onSleepTimerSet', this.onSleepTimerSet)
     this.onMediaPlayerChangedListener = await AbsAudioPlayer.addListener('onMediaPlayerChanged', this.onMediaPlayerChanged)
     this.onAwaitingServerListener = await AbsAudioPlayer.addListener('onAwaitingServer', this.onAwaitingServer)
+    this.onQueueAdvanceStoppedListener = await AbsAudioPlayer.addListener('onQueueAdvanceStopped', this.onQueueAdvanceStopped)
 
     this.playbackSpeed = this.$store.getters['user/getUserSetting']('playbackRate')
     console.log(`[AudioPlayerContainer] Init Playback Speed: ${this.playbackSpeed}`)
@@ -824,11 +1000,13 @@ export default {
     this.$eventBus.$on('add-queue-source-to-queue', this.addQueueSourceToQueue)
   },
   beforeDestroy() {
+    this.unwatchQueueClear?.()
     this.onLocalMediaProgressUpdateListener?.remove()
     this.onSleepTimerEndedListener?.remove()
     this.onSleepTimerSetListener?.remove()
     this.onMediaPlayerChangedListener?.remove()
     this.onAwaitingServerListener?.remove()
+    this.onQueueAdvanceStoppedListener?.remove()
 
     this.$eventBus.$off('abs-ui-ready', this.onReady)
     this.$eventBus.$off('play-item', this.playLibraryItem)
