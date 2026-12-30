@@ -36,6 +36,8 @@ class QueueFixture {
   var playing = false
   var position = 0L
   val playerCalls = mutableListOf<String>()
+  /** What AudioManager reports as playing media. */
+  val sounds = mutableSetOf<Any>()
   val requests = mutableListOf<Pair<PlaylistQueueItem, (PlaybackSession?) -> Unit>>()
   val prepared = mutableListOf<Prepared>()
   val events = mutableListOf<Pair<String, Any?>>()
@@ -78,7 +80,7 @@ class QueueFixture {
       PlayerNotificationService.ClientEventEmitter::class.java.classLoader, arrayOf(PlayerNotificationService.ClientEventEmitter::class.java)
     ) { _, method, args -> events += method.name to args?.firstOrNull(); null } as PlayerNotificationService.ClientEventEmitter
     service.isQueueServerReady = { true }
-    service.isMusicActive = { false }
+    service.mediaSounds = { sounds.toSet() }
     service.requestQueueSession = { item, done -> requests += item to done }
     service.prepareQueuedSession = { session, playWhenReady, _ ->
       prepared += Prepared(session, playWhenReady)
@@ -95,8 +97,6 @@ class QueueFixture {
   }
 
   val stops get() = events.filter { it.first == "onQueueAdvanceStopped" }.map { it.second }
-
-  fun idleMs(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
   fun idle(seconds: Long = 0) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
 

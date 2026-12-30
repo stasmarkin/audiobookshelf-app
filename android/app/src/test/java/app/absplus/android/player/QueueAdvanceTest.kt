@@ -560,9 +560,11 @@ class QueueAdvanceTest {
 
   // --- another app starts playing after the service paused the item that was left ---
 
+  private fun otherAppStarts() { f.sounds.add("music app") }
+
   @Test fun aSlowlyLoadedItemDoesNotTakeTheSoundFromAnotherApp() {
     leaveA()
-    service.isMusicActive = { true }
+    otherAppStarts()
     f.idle(1)
     f.answer(b)
     assertFalse(f.prepared.single().playWhenReady)
@@ -573,7 +575,7 @@ class QueueAdvanceTest {
     f.serverAway()
     leaveA()
     assertTrue(service.awaiting.isAwaiting)
-    service.isMusicActive = { true }
+    otherAppStarts()
     f.idle(30)
     f.serverBack()
     f.answer(b)
@@ -581,7 +583,6 @@ class QueueAdvanceTest {
   }
 
   @Test fun withNoOtherSoundTheNextItemPlaysAfterBothASlowLoadAndAWait() {
-    service.isMusicActive = { false }
     leaveA()
     f.idle(1)
     f.answer(b)
@@ -596,19 +597,26 @@ class QueueAdvanceTest {
     assertTrue(f.prepared.single().playWhenReady)
   }
 
-  @Test fun theSoundOfTheItemJustPausedDoesNotCountAsAnotherApp() {
+  @Test fun soundsFromBeforeThePauseDoNotCountAsAnotherApp() {
+    // The left item's own sound still fades out, and a game goes on as it did under the podcast
+    f.sounds.addAll(listOf("own player", "game"))
     leaveA()
-    var checks = 0
-    service.isMusicActive = { ++checks < 4 }
-    f.requests.last().second(b)
-    repeat(20) { f.idleMs(50); Thread.sleep(2) }
+    f.answer(b)
     assertTrue(f.prepared.single().playWhenReady)
-    assertEquals(4, checks)
+  }
+
+  @Test fun aDownloadThatEndsTheWaitDoesNotTakeTheSoundFromAnotherApp() {
+    f.serverAway()
+    leaveA()
+    val action = AwaitingAction.SwitchToLocal("server-item", "b", null, playWhenReady = true)
+    assertTrue(service.localSwitchRequest(action).playWhenReady)
+    otherAppStarts()
+    assertFalse(service.localSwitchRequest(action).playWhenReady)
   }
 
   @Test fun playPressedWhileItLoadsTakesTheSoundBack() {
     leaveA()
-    service.isMusicActive = { true }
+    otherAppStarts()
     f.idle(1)
     f.play()
     f.answer(b)
@@ -617,7 +625,7 @@ class QueueAdvanceTest {
 
   @Test fun anItemThatEndedByItselfIsNotHeldBack() {
     queueAB()
-    service.isMusicActive = { true }
+    otherAppStarts()
     f.advance()
     f.idle(1)
     f.answer(b)
@@ -678,5 +686,27 @@ class QueueAdvanceTest {
     f.serverBack()
     f.answer(b)
     assertTrue(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun aToggleAfterThatPlayStillPausesWhileTheNextItemLoads() {
+    val synced = leaveAWithSlowSync()
+    f.play()
+    synced()
+    assertTrue(service.isPlayPending())
+    assertFalse(f.playPause())
+    f.answer(b)
+    assertFalse(f.prepared.single().playWhenReady)
+  }
+
+  @Test fun choosingTheLeftItemAgainDuringItsLastSyncStaysOnIt() {
+    val synced = leaveAWithSlowSync()
+    f.play(restartIfEnded = true)
+    assertEquals(listOf("play"), f.playerCalls)
+    synced()
+    assertEquals(0, service.playlistQueueIndex)
+    assertTrue(f.requests.isEmpty())
+    // Pause is for it again
+    service.pause()
+    assertEquals(listOf("play", "pause"), f.playerCalls)
   }
 }
